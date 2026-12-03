@@ -10042,6 +10042,19 @@ table.hm-emp-table thead th.hm-emp-name { z-index:4; }
 .dash-wrap{padding:20px;display:flex;flex-direction:column;gap:16px;width:100%;box-sizing:border-box}
 #panel-dashboards .dash-wrap.dash-split-wrap{display:grid!important;grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)!important;gap:16px!important;align-items:start!important;flex-direction:row!important}
 #panel-dashboards .dash-main-pane,#panel-dashboards .dash-side-pane{width:100%!important;min-width:0!important;max-width:100%!important;display:flex!important;flex-direction:column!important;gap:12px!important;box-sizing:border-box!important}
+/* План 2027 — независимый дубль Песочницы: те же две колонки и размеры. */
+#panel-plan2027 .dash-wrap.dash-split-wrap{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;gap:16px!important;align-items:start!important;flex-direction:row!important}
+#panel-plan2027 .dash-main-pane,#panel-plan2027 .dash-side-pane{width:100%!important;min-width:0!important;max-width:100%!important;display:flex!important;flex-direction:column!important;gap:12px!important;box-sizing:border-box!important}
+#panel-plan2027 .dash-main-pane .dash-toolbar{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;width:100%!important;margin:0!important;box-sizing:border-box!important}
+#panel-plan2027 .dash-main-pane .dash-topbar{display:flex!important;flex-wrap:wrap!important;gap:12px!important;align-items:flex-end!important;width:100%!important}
+#panel-plan2027 .dash-main-pane .dash-field-task{flex:1 1 260px!important}
+#panel-plan2027 .dash-main-pane .dash-field{flex:0 1 auto}
+#panel-plan2027 .dash-tl-today::after{top:-30px;transform:translateX(-50%);white-space:nowrap;z-index:6}
+#panel-plan2027 .dash-tl-today{z-index:5}
+#panel-plan2027 .dash-tl-axis{padding-left:22px;padding-right:22px;box-sizing:border-box}
+#panel-plan2027 .dash-tl-tick:first-child{transform:translateX(0)}
+#panel-plan2027 .dash-tl-tick:last-child{transform:translateX(-100%)}
+
 #panel-dashboards .dash-main-pane .dash-toolbar{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;width:100%!important;margin:0!important;box-sizing:border-box!important}
 #panel-dashboards .dash-main-pane .dash-topbar{display:flex!important;flex-wrap:wrap!important;gap:12px!important;align-items:flex-end!important;width:100%!important}
 #panel-dashboards .dash-main-pane .dash-field-task{flex:1 1 260px!important}
@@ -11099,3 +11112,389 @@ body:not(.trk-theme-light) .dash-help-lead,body:not(.trk-theme-light) .dash-help
 body:not(.trk-theme-light) .task-card-pocket { background: rgba(200,200,200,.10); color: #aab4bb; border-color: rgba(200,200,200,.20); }
 body:not(.trk-theme-light) .task-card-pocket.corp { background: rgba(86,161,214,.16); color: #7cc0ec; border-color: rgba(86,161,214,.34); }
 body:not(.trk-theme-light) .task-card-pocket.retail { background: rgba(240,98,146,.16); color: #f48fb1; border-color: rgba(240,98,146,.34); }
+
+
+/* Sandbox: compact geometry (60%), original fonts. Scaling uses native browser zoom. */
+#panel-dashboards .dash-wrap { padding:12px; gap:10px; }
+#panel-dashboards .dash-wrap.dash-split-wrap { gap:10px!important; }
+#panel-dashboards .dash-main-pane,#panel-dashboards .dash-side-pane { gap:7px!important; }
+#panel-dashboards .dash-gantt-container,#panel-dashboards .dash-load-container { padding:11px; border-radius:10px; }
+#panel-dashboards .dash-lane-block { padding:7px 8px; margin-bottom:8px; border-radius:9px; }
+#panel-dashboards .dash-bank-card { padding:8px; gap:7px; border-radius:10px; }
+#panel-dashboards .dash-bank-grid { gap:8px; }
+#panel-dashboards .dash-lane-header { gap:6px; margin-bottom:5px; }
+#panel-dashboards .dash-load-head { gap:10px; margin-bottom:8px; flex-wrap:wrap; }
+#panel-dashboards .dash-global-slider-wrap { padding:4px 1px; margin-bottom:7px; }
+#panel-dashboards .dash-tl-track { height:37px; }
+#panel-dashboards .dash-seg { height:23px; border-radius:5px; }
+#panel-dashboards .dash-tl-tick::before { height:36px; background:var(--trk-card-border); }
+#panel-dashboards .dash-tl-tick { color:var(--trk-meta); }
+#panel-dashboards .dash-tl-tick:first-child { transform:none; }
+#panel-dashboards .dash-tl-tick:last-child { transform:translateX(-100%); }
+#panel-dashboards .dash-tl-empty-bar { top:2px; height:28px; padding:0 6px; background:var(--trk-input-bg); color:var(--trk-meta); border-color:var(--trk-card-border); overflow:hidden; }
+#panel-dashboards .dash-tl-line { background:var(--trk-card-border); }
+#panel-dashboards .dash-grid-line { border-color:var(--trk-card-border); }
+#panel-dashboards .dash-task-row { flex-wrap:wrap; gap:6px; }
+#panel-dashboards #dashTaskSelector { flex:1 1 160px; width:0; min-width:120px; }
+#panel-dashboards #dashCreateTaskBtn { flex:0 0 auto; width:auto; max-width:none; white-space:nowrap; overflow:visible; }
+#panel-dashboards .dash-toolbar { flex-wrap:wrap; }
+#panel-dashboards .dash-toolbar-right { flex-wrap:wrap; gap:6px; }
+#panel-dashboards .dash-main-pane .dash-topbar { gap:7px!important; }
+#panel-dashboards .dash-field { gap:5px; }
+#panel-dashboards .dash-bank-chips,#panel-dashboards .dash-stage-chips { gap:5px; margin-top:6px; }
+#panel-dashboards .dash-bank-chip,#panel-dashboards .dash-stage-chip { padding:3px 7px; }
+#panel-dashboards .dash-bank-row { gap:6px; margin-top:6px; }
+@media(max-width:900px){
+    #panel-dashboards .dash-wrap.dash-split-wrap,#panel-plan2027 .dash-wrap.dash-split-wrap { grid-template-columns:minmax(0,1fr)!important; }
+    #panel-dashboards .dash-toolbar-right,#panel-plan2027 .dash-toolbar-right { margin-left:0; }
+    #panel-dashboards .dash-main-pane .dash-field-task,#panel-plan2027 .dash-main-pane .dash-field-task { flex-basis:100%!important; }
+}
+
+/* Keep timeline and dialog surfaces theme-aware; today gets its own label row. */
+#panel-dashboards .dash-timeline { background:var(--trk-input-bg); border-color:var(--trk-card-border); padding:10px 6px 6px; }
+#panel-dashboards .dash-tl-axis { margin-bottom:20px; }
+#panel-dashboards .dash-tl-today::after { top:-14px; }
+#panel-dashboards .dash-lane-title,#panel-dashboards .plan-title { color:var(--trk-text); }
+#dashCreateModal .dash-modal { background:var(--trk-card-bg); color:var(--trk-text); }
+#dashCreateModal .dash-modal-head,#dashCreateModal .dash-modal-label { color:var(--trk-text); border-color:var(--trk-card-border); }
+#dashCreateModal .form-control { background:var(--trk-input-bg); color:var(--trk-text); border-color:var(--trk-card-border); }
+#dashCreateModal .dash-modal-foot .btn:not(.btn-primary) { color:var(--trk-text); background:var(--trk-input-bg); }
+
+@media(max-width:900px){
+    #panel-dashboards .dash-task-row,#panel-plan2027 .dash-task-row { flex-direction:column; align-items:stretch; }
+    #panel-dashboards #dashTaskSelector,#panel-plan2027 #plan2027TaskSelector { flex:0 0 auto; width:100%; min-width:0; height:auto; min-height:30px; }
+    #panel-dashboards #dashCreateTaskBtn,#panel-plan2027 #plan2027CreateTaskBtn { align-self:flex-start; }
+}
+
+/* ===== План 2027: кнопка в «Планировании», шкала года, сезоны градиентом ===== */
+.plan-act--p27{background:linear-gradient(135deg,#0284c7,#2563eb);box-shadow:0 3px 10px rgba(37,99,235,.30)}
+.plan-act--p27:hover{box-shadow:0 6px 16px rgba(37,99,235,.42)}
+#panel-plan2027 .p27-pockets-btn{border:1px solid rgba(13,148,136,.55);background:rgba(13,148,136,.10);color:#0f766e;font-weight:600}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pockets-btn{border-color:rgba(45,212,191,.5);background:rgba(45,212,191,.10);color:#5eead4}
+#panel-plan2027 .p27-scale{position:relative}
+#panel-plan2027 .p27-scale>.dash-tl-axis,#panel-plan2027 .p27-scale>.dash-tl-track{z-index:1}
+#panel-plan2027 .p27-year .dash-tl-axis{height:15px;margin-bottom:6px}
+#panel-plan2027 .p27-season{position:absolute;top:-4px;bottom:0;z-index:0;pointer-events:none;
+  background:linear-gradient(to bottom,rgba(var(--p27c),.42) 0,rgba(var(--p27c),.20) 22px,rgba(var(--p27c),.05) 34px,rgba(var(--p27c),.02) 100%)}
+body.trk-theme-light #panel-plan2027 .p27-season{background:linear-gradient(to bottom,rgba(var(--p27c),.50) 0,rgba(var(--p27c),.22) 22px,rgba(var(--p27c),.06) 34px,rgba(var(--p27c),.025) 100%)}
+#panel-plan2027 .p27-mline{position:absolute;top:-4px;bottom:0;width:0;border-left:1px solid rgba(128,128,128,.38);z-index:1;pointer-events:none}
+#panel-plan2027 .p27-mlab{position:absolute;top:0;transform:translateX(-50%);font-size:.66rem;font-weight:700;line-height:15px;white-space:nowrap;color:var(--trk-text,#334155);opacity:.9}
+#panel-plan2027 .p27-legend{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:6px 2px 2px;font-size:.72rem}
+#panel-plan2027 .p27-leg{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+#panel-plan2027 .p27-leg i{display:inline-block;width:18px;height:10px;border-radius:3px;background:linear-gradient(to bottom,rgba(var(--p27c),.6),rgba(var(--p27c),.08))}
+#panel-plan2027 .p27-leg-note{opacity:.65}
+@media (max-width:520px){#panel-plan2027 .p27-mlab{font-size:.58rem}}
+
+/* План 2027: в тулбаре на одну кнопку больше, чем в Песочнице — переносим кнопки на узких экранах */
+#panel-plan2027 .dash-toolbar-right { flex-wrap:wrap; gap:6px; min-width:0; max-width:100%; }
+
+/* План 2027: цвета под тему, как у Песочницы (заголовки в тёмной теме были тёмно-синими) */
+#panel-plan2027 .dash-lane-title,#panel-plan2027 .plan-title { color:var(--trk-text); }
+#panel-plan2027 .dash-tl-tick { color:var(--trk-meta); }
+#panel-plan2027 .dash-tl-line { background:var(--trk-card-border); }
+#panel-plan2027 .dash-grid-line { border-color:var(--trk-card-border); }
+#panel-plan2027 .dash-load-head { gap:10px; margin-bottom:8px; flex-wrap:wrap; }
+#panel-plan2027 #plan2027CreateTaskBtn { flex:0 0 auto; width:auto; max-width:none; white-space:nowrap; }
+#panel-plan2027 #plan2027TaskSelector { flex:1 1 160px; width:0; min-width:120px; }
+#panel-plan2027 .dash-task-row { flex-wrap:wrap; gap:6px; }
+
+/* План 2027: правила контейнеров, как у Песочницы */
+#panel-plan2027 .dash-timeline { background:var(--trk-input-bg); border-color:var(--trk-card-border); }
+#plan2027LoadContainer .dash-load-head{margin-bottom:6px}
+#plan2027LoadContainer .dash-bank-grid{display:flex!important;flex-direction:column;gap:3px!important}
+#plan2027LoadContainer .dash-bank-card{padding:6px 10px 3px!important;gap:3px!important;border-radius:10px!important}
+#plan2027LoadContainer .dash-bank-card.is-collapsed{padding:3px 10px!important}
+#plan2027LoadContainer .dash-bank-head{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:flex-start!important;gap:6px!important;cursor:pointer;user-select:none;min-height:22px}
+#plan2027LoadContainer .dash-bank-name{font-size:.95rem;line-height:1.2;color:var(--trk-text,#0f172a)}
+#plan2027LoadContainer .dash-bank-head .dash-badge.lead{font-size:.7rem;padding:1px 7px;border-radius:999px;background:#fef3c7;color:#b45309;border:1px solid #f59e0b;font-weight:700}
+#plan2027LoadContainer .dash-bank-toggle{width:20px;height:20px;flex:0 0 20px;padding:0;border:1px solid var(--trk-card-border,#cbd5e1);border-radius:5px;background:transparent;color:var(--trk-meta,#64748b);font-size:.8rem;line-height:18px;cursor:pointer}
+#plan2027LoadContainer .dash-bank-toggle:hover{border-color:#2563eb;color:#2563eb}
+#plan2027LoadContainer .dash-mini-chart-wrap{margin-top:0!important;min-height:0!important;position:relative}
+#plan2027LoadContainer .dash-mini-chart{min-height:0!important;align-items:flex-end}
+#plan2027LoadContainer .dash-mini-col{height:100%!important;padding-top:0!important;gap:0!important}
+
+/* План 2027: чипы банков и этапов в одну строку */
+#panel-plan2027 .dash-bank-row{display:flex!important;flex-wrap:nowrap!important;align-items:center!important;justify-content:flex-start!important;gap:6px!important;margin-top:6px!important}
+#panel-plan2027 .dash-bank-chips,#panel-plan2027 .dash-stage-chips{display:flex!important;flex-wrap:nowrap!important;align-items:center!important;gap:4px!important;margin-top:6px!important;min-width:0}
+#panel-plan2027 .dash-bank-row .dash-bank-chips{margin-top:0!important;flex:0 1 auto}
+#panel-plan2027 .dash-bank-chips-lbl{flex:0 0 auto;font-size:.78rem;margin-right:2px;cursor:help}
+#panel-plan2027 .dash-bank-chip,#panel-plan2027 .dash-stage-chip{flex:0 0 auto;padding:2px 7px!important;font-size:.78rem!important;line-height:1.35;white-space:nowrap}
+#panel-plan2027 .dash-lead-picker-btn{padding:3px 8px!important;font-size:.76rem!important;border-radius:8px!important;margin-left:auto}
+@media (max-width:900px){
+#panel-plan2027 .dash-bank-row,#panel-plan2027 .dash-bank-chips,#panel-plan2027 .dash-stage-chips{flex-wrap:wrap!important}
+}
+
+/* План 2027: полосы этапов у нижнего края трека; предварительные проверки светлее */
+#panel-plan2027 .dash-tl-track .dash-seg{top:auto!important;bottom:3px!important}
+#panel-plan2027 .dash-seg.p27-prelim{background:color-mix(in srgb,var(--p27seg) 38%,#ffffff)!important;color:#334155!important;box-shadow:0 0 0 1px color-mix(in srgb,var(--p27seg) 55%,#ffffff) inset!important}
+#panel-plan2027 .dash-seg.p27-prelim.dash-seg-lead{box-shadow:0 0 0 2px color-mix(in srgb,var(--p27seg) 70%,#334155) inset!important}
+#panel-plan2027 .dash-seg.p27-prelim .dash-seg-lab{text-shadow:none!important}
+body:not(.trk-theme-light) #panel-plan2027 .dash-seg.p27-prelim{background:color-mix(in srgb,var(--p27seg) 45%,#cbd5e1)!important;color:#1e293b!important}
+
+/* Plan 2027: compact lanes */
+#panel-plan2027 .dash-lane-block { padding:3px 8px 4px; margin-bottom:4px; border-radius:7px; }
+#panel-plan2027 .dash-lane-header { margin-bottom:2px; min-height:0; }
+#panel-plan2027 .dash-lane-title { font-size:.74rem; font-weight:600; line-height:1.3; }
+#panel-plan2027 .dash-lane-header-actions { gap:2px; }
+#panel-plan2027 .dash-lane-pin, #panel-plan2027 .dash-lane-close { width:20px; height:20px; font-size:.75rem; padding:0; }
+#panel-plan2027 .dash-tl-track { height:26px; }
+#panel-plan2027 .p27-scale { font-size:.64rem; }
+#panel-plan2027 .p27-mlab { font-size:.62rem; }
+/* chips toggle button */
+#panel-plan2027 .p27-chips-toggle { width:20px; height:20px; padding:0; border:1px solid var(--trk-card-border,#cbd5e1); border-radius:5px; background:transparent; color:var(--trk-meta,#64748b); font-size:.78rem; line-height:18px; cursor:pointer; flex:0 0 20px; }
+#panel-plan2027 .p27-chips-toggle:hover { border-color:#2563eb; color:#2563eb; background:rgba(37,99,235,.07); }
+#panel-plan2027 .p27-chips-toggle.active { border-color:#2563eb; color:#fff; background:#2563eb; }
+/* chips wrap: hidden by default */
+#panel-plan2027 .p27-chips-wrap { padding-top:3px; }
+#panel-plan2027 .p27-chips-wrap.p27-chips-hidden { display:none; }
+
+/* Plan 2027: compact lanes v2 (>=10 lanes per screen) */
+#panel-plan2027 .dash-lane-block { padding:3px 8px 3px; margin-bottom:3px; }
+#panel-plan2027 .dash-lane-header { margin-bottom:1px; }
+#panel-plan2027 .dash-timeline.p27-year { margin:1px 0 0 !important; padding:2px 6px 2px !important; }
+#panel-plan2027 .p27-scale .dash-tl-axis { height:12px; margin-bottom:1px; }
+#panel-plan2027 .p27-mlab { line-height:12px; }
+#panel-plan2027 .p27-season, #panel-plan2027 .p27-mline { top:-2px; }
+#panel-plan2027 .p27-season { background:linear-gradient(to bottom,rgba(var(--p27c),.42) 0,rgba(var(--p27c),.16) 12px,rgba(var(--p27c),.04) 18px,rgba(var(--p27c),.02) 100%); }
+body.trk-theme-light #panel-plan2027 .p27-season { background:linear-gradient(to bottom,rgba(var(--p27c),.50) 0,rgba(var(--p27c),.18) 12px,rgba(var(--p27c),.05) 18px,rgba(var(--p27c),.025) 100%); }
+#panel-plan2027 .dash-tl-track { height:24px !important; }
+#panel-plan2027 .dash-tl-track .dash-seg { height:20px !important; top:auto !important; bottom:2px !important; }
+#panel-plan2027 .dash-seg .dash-seg-lab { line-height:20px; font-size:.62rem; }
+#panel-plan2027 .dash-seg-del { top:-5px; right:-5px; bottom:auto; width:14px; height:14px; font-size:10px; visibility:hidden; }
+#panel-plan2027 .dash-seg:hover .dash-seg-del { visibility:visible; }
+
+
+/* Plan 2027 compact acceptance: retain geometry above; all overrides are panel-local. */
+#panel-plan2027 .dash-lane-block .dash-seg {
+  box-sizing:border-box;
+  border:1px solid color-mix(in srgb,var(--p27seg) 70%,#334155);
+}
+/* The renderer currently marks segments; also support the lane-level status hook. */
+#panel-plan2027 .dash-lane-block.p27-prelim .dash-seg,
+#panel-plan2027 .dash-lane-block .dash-seg.p27-prelim {
+  border-style:dashed;
+  border-color:#475569;
+}
+#panel-plan2027 .dash-lead-picker-btn {
+  background:var(--trk-input-bg,#f8fafc);
+  color:var(--trk-text,#334155);
+  border-color:var(--trk-card-border,#cbd5e1);
+}
+#panel-plan2027 .dash-lead-picker-btn:hover {
+  background:var(--trk-card-bg,#fff);
+  border-color:#64748b;
+}
+/* All active stage fills are pastel, so dark text also fixes yellow ОС contrast.
+   !important is necessary only to override the renderer's inline white text. */
+#panel-plan2027 .dash-stage-chip.on { color:#172033!important; }
+#panel-plan2027 .dash-seg .dash-seg-lab { color:#172033; text-shadow:none; }
+/* Eleven short bank names fit without stealing space from the leader control.
+   At smaller widths the existing wrapping remains available (no clipping). */
+#panel-plan2027 .dash-bank-row { gap:4px!important; }
+#panel-plan2027 .dash-bank-row .dash-bank-chips { gap:3px!important; }
+#panel-plan2027 .dash-bank-chip { padding:2px 5px!important; font-size:11px!important; }
+#panel-plan2027 .dash-bank-chips-lbl { font-size:11px; }
+#panel-plan2027 .dash-lead-picker-btn { padding:3px 6px!important; font-size:11px!important; }
+
+/* Plan 2027 stage 3: two compact monthly audit-count heatmaps, or full-column histograms. */
+#panel-plan2027 .dash-side-pane,
+#panel-plan2027 #plan2027LoadContainer { min-width:0; max-width:100%; box-sizing:border-box; }
+#panel-plan2027 #plan2027LoadContainer { width:100%; padding:10px; }
+#panel-plan2027 .p27-load-head { align-items:center; flex-wrap:nowrap; gap:8px; }
+#panel-plan2027 .p27-load-head .dash-load-title { min-width:0; font-size:1rem; }
+#panel-plan2027 .p27-load-toggle { flex:0 0 30px; width:30px; height:28px; padding:0; border:1px solid var(--trk-card-border,#64748b); border-radius:6px; background:var(--trk-input-bg,#182234); color:var(--trk-text,#e2e8f0); font-size:22px; line-height:1; cursor:pointer; }
+#panel-plan2027 .p27-load-toggle:hover { background:var(--trk-card-bg,#263449); }
+#panel-plan2027 .p27-load-toggle:focus-visible { outline:2px solid #60a5fa; outline-offset:2px; }
+#panel-plan2027 .p27-load-body { display:flex; flex-direction:column; gap:10px; min-width:0; width:100%; }
+#panel-plan2027 .p27-load-note { margin:0; color:var(--trk-meta,#94a3b8); font-size:10px; line-height:1.4; overflow-wrap:anywhere; }
+#panel-plan2027 .p27-heatmap { min-width:0; padding:8px 6px; border:1px solid var(--trk-card-border,#475569); border-radius:8px; background:var(--trk-input-bg,#182234); color:var(--trk-text,#e2e8f0); }
+#panel-plan2027 .p27-heatmap h3 { margin:0 0 6px; font-size:12px; font-weight:600; line-height:1.4; overflow-wrap:anywhere; }
+#panel-plan2027 .p27-load-table { width:100%; max-width:100%; min-width:0; table-layout:fixed; border-collapse:separate; border-spacing:2px; font-size:11px; line-height:1.25; color:var(--trk-text,#e2e8f0); }
+#panel-plan2027 .p27-load-bank-col { width:58px; }
+#panel-plan2027 .p27-load-table th,
+#panel-plan2027 .p27-load-table td { padding:3px 0; border:0; text-align:center; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#panel-plan2027 .p27-load-table thead th { color:var(--trk-text,#e2e8f0); font-size:11px; }
+#panel-plan2027 .p27-load-table tbody th { text-align:left; padding-right:3px; font-weight:600; }
+#panel-plan2027 .p27-load-table td { border-radius:3px; font-variant-numeric:tabular-nums; }
+/* Fixed luminance-ordered palette: higher counts are darker in BOTH themes. */
+#panel-plan2027 .p27-load-table td[data-level="0"] { color:var(--trk-text,#94a3b8); background:var(--trk-card-bg,#263449); }
+#panel-plan2027 .p27-load-table td[data-level="1"] { background:#dbeafe; color:#172033; }
+#panel-plan2027 .p27-load-table td[data-level="2"] { background:#93c5fd; color:#172033; }
+#panel-plan2027 .p27-load-table td[data-level="3"] { background:#2563eb; color:#fff; }
+#panel-plan2027 .p27-load-table td[data-level="4"] { background:#1d4ed8; color:#fff; }
+#panel-plan2027 .p27-load-table td[data-level="5"] { background:#1e40af; color:#fff; }
+#panel-plan2027 .p27-load-empty { padding:18px 5px; color:var(--trk-meta,#94a3b8); text-align:center; font-size:12px; }
+#panel-plan2027 .p27-load-sr { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+#panel-plan2027 .p27-load-histograms .dash-bank-grid { width:100%; min-width:0; }
+#panel-plan2027 .p27-load-histograms .dash-bank-name { min-width:0; overflow-wrap:anywhere; }
+#panel-plan2027 .p27-load-histograms .dash-mini-chart { gap:1px; overflow:hidden; }
+@media (max-width:520px) {
+  #panel-plan2027 #plan2027LoadContainer { padding:7px; }
+  #panel-plan2027 .p27-heatmap { padding:6px 3px; }
+  #panel-plan2027 .p27-load-bank-col { width:48px; }
+  #panel-plan2027 .p27-load-table { border-spacing:1px 2px; font-size:9px; }
+  #panel-plan2027 .p27-load-table thead th { font-size:8px; }
+}
+
+/* Plan 2027: direction is always the first level; identical pocket names never merge. */
+#panel-plan2027 .p27-direction>h3 {font-size:12px;line-height:18px;margin:3px 0;color:var(--trk-text);}
+#panel-plan2027 .p27-pocket-group {border:1px solid var(--trk-card-border);border-radius:6px;margin:3px 0;padding:0 3px;min-width:0;}
+#panel-plan2027 .p27-pocket-group>summary {font-size:11px;font-weight:650;cursor:pointer;padding:3px 5px;color:var(--trk-text);}
+#panel-plan2027 .p27-pocket-empty {font-size:11px;padding:5px;color:var(--trk-meta);}
+#panel-plan2027 .p27-empty-slot {border:1px dashed var(--trk-meta);height:18px;min-height:18px;background:transparent;box-sizing:border-box;}
+#panel-plan2027 .p27-pocket-field {min-width:120px;max-width:100%;}
+#panel-plan2027 #plan2027PocketSelector {max-width:100%;font-size:12px;background:var(--trk-input-bg);color:var(--trk-text);}
+#panel-plan2027 .dash-tl-track {overflow:hidden;}
+
+/* Mobile: a desktop flex-basis must not turn into a 160px-tall select in a column. */
+@media (max-width:900px) {
+  #panel-plan2027 #plan2027TaskSelector { flex:0 0 auto; width:100%; min-width:0; height:32px; min-height:32px; }
+  #panel-plan2027 .p27-pocket-field { width:100%; }
+  #panel-plan2027 .p27-pocket-field select { width:100%; height:32px; }
+  #panel-plan2027 .p27-load-toggle { flex-basis:40px; width:40px; height:40px; }
+}
+
+/* PLAN2027 pockets v3: crisp pocket headers, carry-over 2026 audits */
+#panel-plan2027 .p27-direction>h3 {font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--trk-meta);margin:6px 0 2px;}
+#panel-plan2027 .p27-pocket-group {border-left:3px solid #14b8a6;background:rgba(20,184,166,.05);}
+#panel-plan2027 .p27-pocket-group>summary {display:flex;align-items:baseline;gap:6px;font-size:14px;font-weight:700;line-height:20px;color:#0f766e;padding:3px 6px;}
+#panel-plan2027 .p27-pocket-count {font-size:12px;font-weight:600;opacity:.75;}
+#panel-plan2027 .p27-pocket-meta {font-size:11px;font-weight:500;color:var(--trk-meta);margin-left:4px;}
+#panel-plan2027 .p27-pocket-group.p27-no-pocket {border-left-color:#94a3b8;background:rgba(148,163,184,.07);}
+#panel-plan2027 .p27-pocket-group.p27-no-pocket>summary {color:#475569;}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group {background:rgba(45,212,191,.06);}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group>summary {color:#5eead4;}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group.p27-no-pocket>summary {color:#cbd5e1;}
+#panel-plan2027 .p27-carry-seg {position:absolute;bottom:2px;height:20px;box-sizing:border-box;border-radius:4px;overflow:hidden;white-space:nowrap;z-index:1;cursor:default;
+  background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--p27seg) 32%,#e2e8f0) 0 5px,color-mix(in srgb,var(--p27seg) 16%,#f8fafc) 5px 10px);
+  border:1px solid color-mix(in srgb,var(--p27seg) 50%,#94a3b8);}
+#panel-plan2027 .p27-carry-lab {display:block;font-size:.62rem;line-height:18px;padding:0 4px;color:#475569;overflow:hidden;text-overflow:clip;}
+body:not(.trk-theme-light) #panel-plan2027 .p27-carry-seg {background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--p27seg) 35%,#334155) 0 5px,color-mix(in srgb,var(--p27seg) 18%,#1e293b) 5px 10px);border-color:color-mix(in srgb,var(--p27seg) 45%,#475569);}
+body:not(.trk-theme-light) #panel-plan2027 .p27-carry-lab {color:#cbd5e1;}
+#panel-plan2027 .dash-tl-track .dash-seg {z-index:2;}
+#panel-plan2027 .p27-carry-title {color:var(--trk-meta);font-weight:500;}
+
+
+/* ===== p27 toolbar v4 + layout 60/40 (только «План 2027») =====
+   Шапка и фильтры — одна компактная карточка; справа «Нагрузка на ТБ» 40 %,
+   клетки тепловой карты квадратные (высота = ширина через container query). */
+#panel-plan2027 .dash-main-pane{gap:8px!important}
+#panel-plan2027 .dash-main-pane .dash-toolbar,
+#panel-plan2027 .dash-main-pane .dash-topbar{background:var(--trk-card-bg);border:1px solid var(--trk-card-border);box-sizing:border-box!important}
+#panel-plan2027 .dash-main-pane .dash-toolbar{padding:7px 10px 5px!important;border-bottom:0;border-radius:12px 12px 0 0;gap:8px!important;min-height:0}
+#panel-plan2027 .dash-main-pane .dash-topbar{margin-top:-8px!important;padding:5px 10px 8px!important;border-top:0;border-radius:0 0 12px 12px;gap:6px 14px!important;align-items:center!important;box-shadow:var(--trk-shadow-soft)}
+#panel-plan2027 .dash-toolbar .plan-title{font-size:15px;font-weight:700;line-height:28px;margin:0;white-space:nowrap}
+#panel-plan2027 .dash-toolbar-right{gap:6px;align-items:center;flex-wrap:wrap}
+#panel-plan2027 .dash-toolbar-right .btn{height:28px;min-height:28px;padding:0 10px!important;margin:0!important;font-size:12px;line-height:26px;border-radius:8px!important;box-sizing:border-box;white-space:nowrap}
+#panel-plan2027 .dash-topbar .dash-field{flex-direction:row!important;align-items:center!important;gap:6px!important;min-width:0}
+#panel-plan2027 .dash-topbar .dash-field-task{flex:1 1 300px!important}
+#panel-plan2027 .dash-topbar .dash-label{margin:0;font-size:10px!important;font-weight:700;letter-spacing:.06em;line-height:1;color:var(--trk-meta);white-space:nowrap}
+#panel-plan2027 .dash-topbar .dash-task-row{flex:1 1 auto;min-width:0;gap:6px}
+#panel-plan2027 .dash-topbar select.form-control{height:28px!important;min-height:28px!important;padding:0 26px 0 9px!important;font-size:12px!important;line-height:26px;border:1px solid var(--trk-card-border)!important;border-radius:8px!important;background-color:var(--trk-input-bg)!important;color:var(--trk-text)!important;box-sizing:border-box;-webkit-appearance:none;appearance:none;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 9px center!important;background-size:10px 6px!important}
+#panel-plan2027 .dash-topbar #plan2027TaskSelector{flex:1 1 auto;min-width:140px;width:auto}
+#panel-plan2027 .dash-topbar #plan2027PocketSelector{min-width:130px;max-width:220px}
+#panel-plan2027 .dash-topbar select.form-control:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
+#panel-plan2027 #plan2027CreateTaskBtn{height:28px;min-height:28px;padding:0 10px!important;font-size:12px;line-height:26px;border-radius:8px!important;white-space:nowrap;box-sizing:border-box}
+#panel-plan2027 .dash-topbar .btn-seg{display:inline-flex;gap:2px;padding:2px;border:0!important;border-radius:9px!important;overflow:visible;background:rgba(100,116,139,.14)!important}
+#panel-plan2027 .dash-topbar .btn-seg-btn{height:24px;padding:0 9px!important;font-size:12px!important;line-height:24px;border:0!important;border-radius:7px!important;background:transparent!important;color:var(--trk-meta)!important;font-weight:500;white-space:nowrap;transition:background .12s,color .12s}
+#panel-plan2027 .dash-topbar .btn-seg-btn:hover:not(.active){background:rgba(100,116,139,.14)!important;color:var(--trk-text)!important}
+#panel-plan2027 .dash-topbar .btn-seg-btn.active{background:#fff!important;color:#1d4ed8!important;font-weight:650;box-shadow:0 1px 2px rgba(15,23,42,.18),0 0 0 1px rgba(15,23,42,.05)}
+body:not(.trk-theme-light) #panel-plan2027 .dash-topbar .btn-seg{background:rgba(148,163,184,.14)!important}
+body:not(.trk-theme-light) #panel-plan2027 .dash-topbar .btn-seg-btn.active{background:#334155!important;color:#93c5fd!important;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+#panel-plan2027 .dash-topbar .btn-seg-btn:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
+
+@media (min-width:901px){
+  #panel-plan2027 .dash-wrap.dash-split-wrap{grid-template-columns:minmax(0,3fr) minmax(0,2fr)!important;gap:12px!important}
+}
+/* Квадратные клетки: ширина клетки = (ширина карты − столбец ТБ − зазоры)/12, не больше 46 px. */
+#panel-plan2027 .p27-heatmap{container-type:inline-size}
+#panel-plan2027 .p27-load-table{--p27cell:min(46px,calc((100cqw - 58px - 26px) / 12));max-width:calc(58px + 26px + 12 * 46px);margin-inline:auto}
+#panel-plan2027 .p27-load-table tbody td,
+#panel-plan2027 .p27-load-table tbody th{height:max(22px,var(--p27cell));padding:0;vertical-align:middle}
+#panel-plan2027 .p27-load-table tbody td{border-radius:5px}
+@media (max-width:520px){
+  #panel-plan2027 .p27-load-table{--p27cell:min(46px,calc((100cqw - 48px - 13px) / 12))}
+  #panel-plan2027 .p27-load-table tbody td,#panel-plan2027 .p27-load-table tbody th{height:max(18px,var(--p27cell))}
+}
+
+/* p27 toolbar v4.1: кнопка «Создать проверку» не переносится под список (иначе строка 62 px); на мобиле поля не выходят за край. */
+#panel-plan2027 .dash-topbar .dash-task-row{flex-wrap:nowrap!important}
+#panel-plan2027 .dash-topbar #plan2027TaskSelector{flex:1 1 0!important;width:0!important;min-width:120px!important;max-width:100%}
+#panel-plan2027 .dash-topbar select.form-control{max-width:100%;text-overflow:ellipsis}
+@media (max-width:520px){
+  #panel-plan2027 .dash-topbar .dash-field{flex-wrap:wrap!important;max-width:100%}
+  #panel-plan2027 .dash-topbar .dash-field-task{flex:1 1 100%!important}
+  #panel-plan2027 .dash-topbar .dash-field>.dash-label{flex:0 0 100%}
+  #panel-plan2027 .dash-topbar #plan2027PocketSelector{flex:1 1 auto;max-width:100%}
+  #panel-plan2027 .dash-topbar .btn-seg{max-width:100%}
+  #panel-plan2027 .dash-topbar .btn-seg-btn{padding:0 7px!important}
+}
+
+/* ===== p27 v5: сортировка вместо горизонта, зелёные гистограммы 40 %, палитра тепловой карты зелёный → тёмно-красный ===== */
+#panel-plan2027 .dash-topbar #plan2027SortSelector{min-width:150px;max-width:220px}
+#panel-plan2027 .p27-pocket-dir{font-size:10px;font-weight:700;letter-spacing:.04em;padding:1px 6px;border-radius:999px;align-self:center;background:rgba(100,116,139,.16);color:var(--trk-meta)}
+#panel-plan2027 .p27-pocket-dir.p27-dir-corp{background:rgba(37,99,235,.12);color:#1d4ed8}
+#panel-plan2027 .p27-pocket-dir.p27-dir-retail{background:rgba(147,51,234,.12);color:#7e22ce}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-dir.p27-dir-corp{color:#93c5fd}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-dir.p27-dir-retail{color:#d8b4fe}
+#panel-plan2027 .p27-pocket-meta{color:var(--trk-text);opacity:.72;font-size:11.5px}
+/* Тепловая карта: 0 — нейтрально, 1 светло-зелёный … 5 тёмно-красный. */
+#panel-plan2027 .p27-load-table td[data-level="1"]{background:#bbf7d0!important;color:#14532d!important}
+#panel-plan2027 .p27-load-table td[data-level="2"]{background:#fde68a!important;color:#713f12!important}
+#panel-plan2027 .p27-load-table td[data-level="3"]{background:#fb923c!important;color:#431407!important}
+#panel-plan2027 .p27-load-table td[data-level="4"]{background:#dc2626!important;color:#fff!important}
+#panel-plan2027 .p27-load-table td[data-level="5"]{background:#7f1d1d!important;color:#fff!important}
+/* Гистограммы: зелёные столбики, та же ширина, что у тепловой карты (колонка 40 %, не шире 636 px, по центру). */
+#plan2027LoadContainer .dash-mini-bar{background:linear-gradient(180deg,#4ade80 0%,#16a34a 100%)!important}
+#plan2027LoadContainer .dash-mini-col.warn .dash-mini-bar{background:linear-gradient(180deg,#fbbf24 0%,#f59e0b 100%)!important}
+#plan2027LoadContainer .dash-mini-col.over .dash-mini-bar{background:linear-gradient(180deg,#f87171 0%,#b91c1c 100%)!important}
+#panel-plan2027 .p27-load-histograms .dash-bank-grid{width:100%;max-width:100%;box-sizing:border-box}
+@media (min-width:901px){
+  #panel-plan2027 .dash-wrap.dash-split-wrap:has(.p27-load-histograms){grid-template-columns:minmax(0,3fr) minmax(0,2fr)!important}
+}
+/* Пустой слот под план — светлая зона с подсказкой; черновик — пунктирная полоса. Разные по виду. */
+#panel-plan2027 .p27-empty-slot{border:0!important;border-radius:4px;background:repeating-linear-gradient(90deg,rgba(100,116,139,.16) 0 2px,transparent 2px 8px)!important;height:14px!important;min-height:14px!important;margin-top:4px}
+#panel-plan2027 .p27-empty-slot[title]{background:rgba(20,184,166,.10)!important;box-shadow:inset 0 0 0 1px rgba(20,184,166,.35)}
+/* Слайдер сдвига шкалы: подпись и значение. */
+#panel-plan2027 .p27-slider-wrap{display:flex;align-items:center;gap:8px;margin:0 0 4px;padding:2px}
+#panel-plan2027 .p27-slider-wrap .dash-global-slider{flex:1 1 auto;min-width:0}
+#panel-plan2027 .p27-slider-lab,#panel-plan2027 .p27-slider-val{font-size:10px;font-weight:700;letter-spacing:.04em;color:var(--trk-meta);white-space:nowrap}
+#panel-plan2027 .p27-slider-val{min-width:68px;text-align:right;font-weight:600}
+#panel-plan2027 .p27-carry-lab{text-overflow:clip}
+
+/* p27 v6: absolute heat scale, distinct pocket cards, bank toggle-all */
+#panel-plan2027 .p27-load-table td[data-level="1"]{background:#dcfce7!important;color:#14532d!important}
+#panel-plan2027 .p27-load-table td[data-level="2"]{background:#86efac!important;color:#14532d!important}
+#panel-plan2027 .p27-load-table td[data-level="3"]{background:#fef08a!important;color:#713f12!important}
+#panel-plan2027 .p27-load-table td[data-level="4"]{background:#facc15!important;color:#713f12!important}
+#panel-plan2027 .p27-load-table td[data-level="5"]{background:#ef4444!important;color:#fff!important}
+#panel-plan2027 .p27-load-table td[data-level="6"]{background:#7f1d1d!important;color:#fff!important}
+#panel-plan2027 .p27-banks-bar{display:flex;justify-content:flex-end;margin:0 auto 6px;max-width:calc(58px + 26px + 12 * 46px)}
+#panel-plan2027 .p27-banks-all{height:28px;padding:0 12px;border:1px solid var(--trk-card-border,#cbd5e1);border-radius:999px;background:var(--trk-input-bg,#fff);color:var(--trk-text);font-size:12px;font-weight:600;cursor:pointer}
+#panel-plan2027 .p27-banks-all:hover{border-color:#16a34a;color:#15803d}
+#panel-plan2027 .p27-pocket-group{--pc:#0d9488;margin:8px 0;padding:0 0 4px;border:1px solid color-mix(in srgb,var(--pc) 35%,transparent);border-left:5px solid var(--pc);border-radius:8px;background:color-mix(in srgb,var(--pc) 5%,transparent);overflow:hidden}
+#panel-plan2027 .p27-pocket-group:not([open]){padding-bottom:0}
+#panel-plan2027 .p27-pocket-group>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:15px;font-weight:700;line-height:20px;color:color-mix(in srgb,var(--pc) 80%,#000);background:color-mix(in srgb,var(--pc) 14%,transparent);cursor:pointer}
+#panel-plan2027 .p27-pocket-group>summary::-webkit-details-marker{display:none}
+#panel-plan2027 .p27-pocket-group>summary::before{content:'▸';font-size:12px;width:12px;flex:0 0 12px;color:var(--pc)}
+#panel-plan2027 .p27-pocket-group[open]>summary::before{content:'▾'}
+#panel-plan2027 .p27-pocket-group[open]>summary{border-bottom:1px solid color-mix(in srgb,var(--pc) 30%,transparent);margin-bottom:4px}
+#panel-plan2027 .p27-pocket-group>summary .p27-pocket-name{font-size:16px;font-weight:800;letter-spacing:.01em}
+#panel-plan2027 .dash-side-pane{position:sticky;top:8px;align-self:start}
+#panel-plan2027 .p27-load-table thead{position:sticky;top:0;z-index:4;background:var(--trk-card-bg,#fff)}
+body:not(.trk-theme-light) #panel-plan2027 .p27-load-table thead{background:var(--trk-card-bg,#1e293b)}
+#panel-plan2027 .p27-pocket-group>summary .p27-pocket-count{font-size:12px;font-weight:700;padding:0 7px;border-radius:999px;background:var(--pc);color:#fff;opacity:1}
+#panel-plan2027 .p27-pocket-group>summary .p27-pocket-meta{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--trk-text);opacity:.75}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="0"]{--pc:#0d9488}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="1"]{--pc:#6366f1}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="2"]{--pc:#d97706}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="3"]{--pc:#ec4899}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="4"]{--pc:#0284c7}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="5"]{--pc:#8b5cf6}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="6"]{--pc:#65a30d}
+#panel-plan2027 .p27-pocket-group[data-p27-hue="7"]{--pc:#ea580c}
+#panel-plan2027 .p27-pocket-group.p27-no-pocket{--pc:#64748b;border-left-style:solid!important}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group{background:color-mix(in srgb,var(--pc) 8%,transparent)}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group>summary{color:color-mix(in srgb,var(--pc) 45%,#fff);background:color-mix(in srgb,var(--pc) 24%,transparent)}
+body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group.p27-no-pocket>summary{color:#cbd5e1}

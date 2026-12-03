@@ -101,7 +101,7 @@
                         </div>
                     </div>
                     <div class="dash-field">
-                        <label class="dash-label">Масштаб</label>
+                        <label class="dash-label">Горизонт</label>
                         <div class="btn-seg" id="dashModeSwitch">
                             <button class="btn-seg-btn" type="button" data-mode="small">Малый (12м)</button>
                             <button class="btn-seg-btn active" type="button" data-mode="medium">Средний (6м)</button>
@@ -116,6 +116,55 @@
             </aside>
         </div>
     </div>
+<div class="tracker-panel{% if AT == 'plan2027' %} active{% endif %}" id="panel-plan2027">
+        <div class="dash-wrap dash-split-wrap">
+            <div class="dash-main-pane">
+                <div class="plan-toolbar dash-toolbar" id="plan2027Toolbar">
+                    <div class="plan-title">📆 План 2027</div>
+                    <div class="dash-toolbar-right">
+                        {% if 'pockets' in (loaded_plugins or []) %}<button class="btn p27-pockets-btn" id="plan2027PocketsBtn" type="button" title="Справочник карманов и планы на 2027 год — окно поверх вкладки">✏️ Карманы 2027</button>{% endif %}
+                        <button class="btn dash-help-btn" id="plan2027HelpBtn" type="button" title="Как пользоваться песочницей">❔ Как пользоваться</button>
+                        <button class="btn dash-save-btn" id="plan2027SaveBtn">Сохранить изменения</button>
+                    </div>
+                </div>
+                <div class="dash-topbar" id="plan2027SelectorRow">
+                    <div class="dash-field dash-field-task">
+                        <label class="dash-label" for="plan2027TaskSelector">Проверка</label>
+                        <div class="dash-task-row">
+                            <select id="plan2027TaskSelector" class="form-control"></select>
+                            <button class="btn btn-secondary" id="plan2027CreateTaskBtn" type="button">+ Создать проверку</button>
+                        </div>
+                    </div>
+                    <div class="dash-field p27-pocket-field"><label class="dash-label" for="plan2027PocketSelector">Карман</label><select id="plan2027PocketSelector" class="form-control"><option value="">Все карманы</option></select></div>
+                    <div class="dash-field">
+                        <label class="dash-label">Направление</label>
+                        <div class="btn-seg" id="plan2027DirSwitch">
+                            <button class="btn-seg-btn active" type="button" data-dir="all" title="Все направления">Все</button>
+                            <button class="btn-seg-btn" type="button" data-dir="corp" title="Корпоративное направление">Корп</button>
+                            <button class="btn-seg-btn" type="button" data-dir="retail" title="Розничное направление">Розн</button>
+                        </div>
+                    </div>
+                    <div class="dash-field p27-sort-field">
+                        <label class="dash-label" for="plan2027SortSelector">Сортировка</label>
+                        <select id="plan2027SortSelector" class="form-control" title="Порядок карманов на осях">
+                            <option value="dir">По направлению</option>
+                            <option value="name_asc">Карман А → Я</option>
+                            <option value="name_desc">Карман Я → А</option>
+                            <option value="count_desc">Проверок ↓</option>
+                            <option value="count_asc">Проверок ↑</option>
+                            <option value="remaining_desc">Осталось начать ↓</option>
+                            <option value="plan_desc">План ↓</option>
+                            <option value="carry_desc">Переходящих из 2026 ↓</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="plan2027GanttContainer" class="dash-gantt-container"></div>
+            </div>
+            <aside class="dash-side-pane">
+                <div id="plan2027LoadContainer" class="dash-load-container"></div>
+            </aside>
+        </div>
+    </div>
 
     <!-- ============================== КАЛЕНДАРЬ ============================== -->
     {% if P.get('tab.calendar') %}
@@ -123,6 +172,7 @@
         <div class="plan-toolbar">
             <div class="plan-title">🗓️ Планирование проверок</div>
             <button class="plan-act plan-act--dash plan-act--hero" id="openDashboardsInlineBtn" type="button" title="Песочница: перетаскивание проверок и нагрузка ТБ в реальном времени"><i>🧪</i><span>Песочница</span></button>
+            <button class="plan-act plan-act--dash plan-act--hero plan-act--p27" id="openPlan2027InlineBtn" type="button" title="План 2027: годовое планирование проверок по карманам"><i>📆</i><span>План 2027</span></button>
             <div class="plan-actions">
             {% if 'pockets' in (loaded_plugins or []) %}<button class="plan-act plan-act--pockets" id="openPocketsBtn" type="button" title="Справочник карманов, планы и распределение по ТБ"><i>🗂</i><span>Карманы</span></button>{% endif %}
             <span class="plan-act-sep" aria-hidden="true"></span>
@@ -434,13 +484,13 @@
 <div class="modal" id="departmentModal"><div class="modal-content">
     <h2 id="departmentModalTitle">Новый банк</h2>
     <input type="hidden" id="dep_id">
-    <div class="form-group"><label>Название *</label><input type="text" id="dep_name" maxlength="80"></div>
+    <div class="dep-name-row" style="display:flex;gap:10px;align-items:flex-end;">
+        <div class="form-group" style="flex:1 1 auto;min-width:0;"><label>Название *</label><input type="text" id="dep_name" maxlength="80"></div>
+        <div class="form-group" style="flex:0 0 118px;"><label title="Краткое обозначение для узких таблиц и осей «Плана 2027»">🔤 Кратко</label><input type="text" id="dep_short_name" maxlength="8" placeholder="ПБ" title="Например: ПБ, ВВБ, СибБ"></div>
+    </div>
     <div class="form-group"><label>Цвет</label><input type="color" id="dep_color" value="#00897b" style="height:38px;padding:2px;width:80px;"></div>
     <div class="form-group"><label>👥 Штатная численность (розничное направление)</label>
         <input type="number" id="dep_headcount_retail" min="0" step="0.5" placeholder="например: 2.5">
-    </div>
-    <div class="form-group"><label>🔤 Короткое название (для узких таблиц)</label>
-        <input type="text" id="dep_short_name" maxlength="8" placeholder="например: ПБ">
     </div>
     <div class="form-group"><label>🏢 Штатная численность (корпоративное направление)</label>
         <input type="number" id="dep_headcount_corp" min="0" step="0.5" placeholder="например: 3.5">
@@ -822,7 +872,9 @@
 {% endblock %}
 {% block scripts %}
 <script>window.REESTR_PERMS = {{ perms|tojson }};</script>
-<script src="{{ url_for('static', filename='tracker.js') }}?v={{ static_version }}"></script>
+{# Трекер: static/tracker/*.js, порядок загрузки важен (патчи оборачивают функции предыдущих файлов). #}
+{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
+{% endfor %}
 {% set LP = loaded_plugins or [] %}
 <script>window.REESTR_PLUGINS = {{ LP|tojson }};</script>
 {# Скрипты плагинов подключаются, только если плагин загружен — иначе 404 #}
