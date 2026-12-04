@@ -3,13 +3,18 @@
 
 Источник — лист «Рейтинг QlikSense» XLSX-файла. Первая строка: A1 — «Банк»,
 дальше названия кварталов («Осень 2026» …); ниже — банк и баллы по кварталам.
+График «Количество текущих проектов ТБ» — лист «Вовлечённость и загрузка ТБ.ПР»:
+таблица ищется по ячейке-заголовку «ТБ» (может стоять в любом месте листа),
+проекты = «Нагрузка в качестве руководителя» + «Нагрузка в качестве участников».
+Повторная строка того же ТБ не суммируется: берётся первая. Лист необязателен —
+без него рейтинг работает, а второй график показывает причину.
 Путь к файлу хранится в settings (ключ rating.xlsx_path), меняет его только
 администратор. Относительный путь считается от каталога core/.
 Файл перечитывается при изменении mtime/size; frontend опрашивает API,
 пока вкладка открыта. Разметка вкладки — в tracker.html.
 """
-__version__ = '1.0'
-__description__ = 'Рейтинг: гистограмма баллов банков по кварталам из XLSX (лист «Рейтинг QlikSense»)'
+__version__ = '1.1'
+__description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам и количество текущих проектов из XLSX'
 
 import io
 import json
@@ -26,6 +31,7 @@ from pathlib import Path
 from flask import request, jsonify
 
 SHEET_NAME = 'Рейтинг QlikSense'
+LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
 SETTING_KEY = 'rating.xlsx_path'
 DEFAULT_PATH = '../../tables/banks_by_season.xlsx'
 CORE_DIR = Path(__file__).resolve().parent.parent
@@ -63,6 +69,66 @@ def _num(v):
         return None
 
 
+def _norm(v):
+    return re.sub(r'\s+', ' ', str(v if v is not None else '')).strip().lower().replace('ё', 'е')
+
+
+class SheetMissing(ValueError):
+    pass
+
+
+def _rows_to_load(rows):
+    """Строки листа «Вовлечённость и загрузка ТБ.ПР» -> {'rows', 'duplicates', 'error'}."""
+    rows = [tuple(r or ()) for r in rows]
+    hdr_i = bank_c = None
+    for i, r in enumerate(rows):
+        for j, v in enumerate(r):
+            if _norm(v) == 'тб':
+                hdr_i, bank_c = i, j
+                break
+        if hdr_i is not None:
+            break
+    if hdr_i is None:
+        raise ValueError('На листе «' + LOAD_SHEET + '» нет заголовка «ТБ»')
+    lead_c = member_c = None
+    for j, v in enumerate(rows[hdr_i]):
+        n = _norm(v)
+        if lead_c is None and n.startswith('нагрузка в качестве руковод'):
+            lead_c = j
+        if member_c is None and n.startswith('нагрузка в качестве участ'):
+            member_c = j
+    if lead_c is None:
+        raise ValueError('На листе «' + LOAD_SHEET + '» нет столбца «Нагрузка в качестве руководителя»')
+    if member_c is None:
+        raise ValueError('На листе «' + LOAD_SHEET + '» нет столбца «Нагрузка в качестве участников»')
+    out, seen, dups = [], set(), []
+    for r in rows[hdr_i + 1:]:
+        bank = str(r[bank_c]).strip() if bank_c < len(r) and r[bank_c] is not None else ''
+        if not bank:
+            continue
+        lead = _num(r[lead_c]) if lead_c < len(r) else None
+        member = _num(r[member_c]) if member_c < len(r) else None
+        if lead is None and member is None:
+            continue
+        if bank in seen:
+            if bank not in dups:
+                dups.append(bank)
+            continue
+        seen.add(bank)
+        out.append({'bank': bank, 'lead': lead or 0.0, 'member': member or 0.0})
+    return {'rows': out, 'duplicates': dups, 'error': ''}
+
+
+def _build(sheet_rows):
+    """sheet_rows(name) -> строки листа. Рейтинг обязателен, лист загрузки — нет."""
+    data = _rows_to_data(sheet_rows(SHEET_NAME))
+    try:
+        data['load'] = _rows_to_load(sheet_rows(LOAD_SHEET))
+    except ValueError as e:
+        data['load'] = {'rows': [], 'duplicates': [], 'error': str(e)}
+    return data
+
+
 def _rows_to_data(rows):
     """Строки листа (кортежи значений, первая — заголовок) -> {'quarters', 'rows'}."""
     it = iter(rows)
@@ -94,9 +160,12 @@ def _parse_openpyxl(raw):
     import openpyxl
     wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     try:
-        if SHEET_NAME not in wb.sheetnames:
-            raise ValueError('В файле нет листа «' + SHEET_NAME + '»')
-        return _rows_to_data(wb[SHEET_NAME].iter_rows(values_only=True))
+        def sheet_rows(name):
+            for sn in wb.sheetnames:
+                if _norm(sn) == _norm(name):
+                    return list(wb[sn].iter_rows(values_only=True))
+            raise SheetMissing('В файле нет листа «' + name + '»')
+        return _build(sheet_rows)
     finally:
         wb.close()
 
@@ -116,7 +185,7 @@ def _row_index(ref):
     return int(m.group(1)) if m else None
 
 
-def _parse_xml(raw):
+def _xml_sheet_rows(raw, sheet_name):
     """Резервный разбор XLSX напрямую из XML (без стилей) — для книг, которые
     openpyxl не открывает (нестандартные стили/выгрузки из внешних систем)."""
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -129,11 +198,11 @@ def _parse_xml(raw):
         wb = part('xl/workbook.xml')
         rid = None
         for sh in wb.iter(_NS_M + 'sheet'):
-            if (sh.get('name') or '').strip() == SHEET_NAME:
+            if _norm(sh.get('name')) == _norm(sheet_name):
                 rid = sh.get(_NS_R + 'id')
                 break
         if rid is None:
-            raise ValueError('В файле нет листа «' + SHEET_NAME + '»')
+            raise SheetMissing('В файле нет листа «' + sheet_name + '»')
         sheet_path = None
         shared_path = 'xl/sharedStrings.xml'
         for rel in part('xl/_rels/workbook.xml.rels').iter(_NS_P + 'Relationship'):
@@ -144,7 +213,7 @@ def _parse_xml(raw):
             if (rel.get('Type') or '').endswith('/sharedStrings'):
                 shared_path = full
         if not sheet_path or sheet_path not in names:
-            raise ValueError('Лист «' + SHEET_NAME + '» повреждён')
+            raise ValueError('Лист «' + sheet_name + '» повреждён')
         shared = []
         if shared_path in names:
             for si in part(shared_path).iter(_NS_M + 'si'):
@@ -188,8 +257,12 @@ def _parse_xml(raw):
             if vals:
                 grid[ri] = tuple(vals.get(i) for i in range(max(vals) + 1))
         if not grid:
-            raise ValueError('Лист «' + SHEET_NAME + '» пустой')
-        return _rows_to_data([grid.get(i, ()) for i in range(1, max(grid) + 1)])
+            raise ValueError('Лист «' + sheet_name + '» пустой')
+        return [grid.get(i, ()) for i in range(1, max(grid) + 1)]
+
+
+def _parse_xml(raw):
+    return _build(lambda name: _xml_sheet_rows(raw, name))
 
 
 def _parse(raw):
@@ -286,7 +359,7 @@ def register(app, db, hooks):
                 out['resolved_path'] = ''
         try:
             data = _load(_resolve(path_str))
-            out.update(quarters=data['quarters'], rows=data['rows'],
+            out.update(quarters=data['quarters'], rows=data['rows'], load=data.get('load'),
                        version=data['version'], updated_at=data['updated_at'])
         except ValueError as e:
             out.update(quarters=[], rows=[], version='', file_error=str(e))
@@ -387,6 +460,7 @@ function byId(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function fmt(v){ return v.toLocaleString('ru-RU', {minimumFractionDigits: 3, maximumFractionDigits: 3}); }
+function fmt2(v){ return v.toLocaleString('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2}); }
 function panel(){ return byId('panel-rating'); }
 function isActive(){ var p = panel(); return !!(p && p.classList.contains('active')); }
 
@@ -395,7 +469,10 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
     var s = document.createElement('style');
     s.id = 'trkRatingCss';
     s.textContent = [
-      '#panel-rating .rt-wrap{max-width:1100px;margin:0 auto;padding:4px 0 24px}',
+      '#panel-rating .rt-wrap{max-width:1500px;margin:0 auto;padding:4px 0 24px}',
+      '#panel-rating .rt-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}',
+      '@media (max-width:1100px){#panel-rating .rt-cols{grid-template-columns:1fr}}',
+      '#panel-rating .rt-card-title{font-weight:700;color:var(--trk-text);margin-bottom:6px}',
       '#panel-rating .rt-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:14px}',
       '#panel-rating .rt-title{font-size:1.25rem;font-weight:700;color:var(--trk-text)}',
       '#panel-rating .rt-meta{font-size:12px;color:var(--trk-meta)}',
@@ -404,7 +481,9 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-bank{font-weight:600;color:var(--trk-text);text-align:right;white-space:nowrap;font-size:13px}',
       '#panel-rating .rt-track{position:relative;height:24px;border-left:1px solid var(--trk-meta)}',
       '#panel-rating .rt-grid{position:absolute;top:-3px;bottom:-3px;width:0;border-left:1px dashed var(--trk-card-border)}',
-      '#panel-rating .rt-bar{position:relative;height:100%;background:#2e9e4f;border-radius:0 4px 4px 0;min-width:2px}',
+      '#panel-rating .rt-bar{position:relative;height:100%;background:#2e9e4f;border-radius:0 4px 4px 0;min-width:24px}',
+      '#panel-rating .rt-bar.rt-top{outline:2px solid #f5d76e;outline-offset:1px}',
+      '#panel-rating .rt-rank{position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.32);color:#fff;font-size:12px;font-weight:700}',
       '#panel-rating .rt-val{position:absolute;top:50%;transform:translateY(-50%);font-size:12px;color:var(--trk-text);white-space:nowrap;padding-left:6px}',
       '#panel-rating .rt-axis{position:relative;height:20px;border-top:1px solid var(--trk-meta)}',
       '#panel-rating .rt-tick{position:absolute;top:2px;transform:translateX(-50%);font-size:11px;color:var(--trk-meta);white-space:nowrap}',
@@ -430,7 +509,25 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-drop-icon{font-size:34px;line-height:1}',
       '#panel-rating .rt-drop-text{font-weight:600}',
       '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
-      '#panel-rating .rt-upload-status.err{color:#e74c3c}'
+      '#panel-rating .rt-upload-status.err{color:#e74c3c}',
+      '#panel-rating .rl-chart{display:grid;grid-template-columns:auto max-content minmax(0,1fr);column-gap:6px}',
+      '#panel-rating .rl-ylabel{writing-mode:vertical-rl;transform:rotate(180deg);text-align:center;font-size:12px;color:var(--trk-meta);align-self:end;height:300px}',
+      '#panel-rating .rl-yticks{position:relative;min-width:22px;height:300px;margin-top:28px}',
+      '#panel-rating .rl-ytick{position:absolute;right:0;transform:translateY(50%);font-size:11px;color:var(--trk-meta);white-space:nowrap}',
+      '#panel-rating .rl-plot{position:relative;height:300px;margin-top:28px;border-left:1px solid var(--trk-meta);border-bottom:1px solid var(--trk-meta);display:flex;align-items:flex-end;justify-content:space-around;gap:6px;padding:0 6px}',
+      '#panel-rating .rl-hgrid{position:absolute;left:0;right:0;height:0;border-top:1px dashed var(--trk-card-border)}',
+      '#panel-rating .rl-col{position:relative;flex:1 1 0;max-width:64px;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end}',
+      '#panel-rating .rl-stack{position:relative;display:flex;flex-direction:column-reverse;border-radius:4px 4px 0 0}',
+      '#panel-rating .rl-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;overflow:hidden;white-space:nowrap}',
+      '#panel-rating .rl-seg.lead{background:#2563eb;color:#fff}',
+      '#panel-rating .rl-seg.member{background:#14b8a6;color:#062b27}',
+      '#panel-rating .rl-stack > .rl-seg:last-child{border-radius:4px 4px 0 0}',
+      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;font-size:13px;font-weight:800;color:var(--trk-card-bg);background:var(--trk-text);border-radius:6px;padding:1px 6px;white-space:nowrap}',
+      '#panel-rating .rl-xlabels{grid-column:3;display:flex;justify-content:space-around;gap:6px;padding:4px 6px 0 7px}',
+      '#panel-rating .rl-xlabels span{flex:1 1 0;max-width:64px;min-width:0;text-align:center;font-size:12px;font-weight:600;color:var(--trk-text);white-space:nowrap}',
+      '#panel-rating .rl-xaxis-label{grid-column:3;text-align:center;font-size:12px;color:var(--trk-meta);margin-top:4px}',
+      '#panel-rating .rl-legend{grid-column:3;display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--trk-text)}',
+      '#panel-rating .rl-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}'
     ].join('\n');
     document.head.appendChild(s);
 })();
@@ -454,6 +551,12 @@ function renderChart(){
     var rows = (d.rows || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
         .filter(function(r){ return typeof r.v === 'number' && isFinite(r.v); })
         .sort(function(a, b){ return b.v - a.v || a.bank.localeCompare(b.bank, 'ru'); });
+    var prevKey = null, rank = 0;
+    rows.forEach(function(r, i){  // место: одинаковые баллы (до 3 знаков) делят место
+        var k = Math.round(r.v * 1000);
+        if (k !== prevKey) { rank = i + 1; prevKey = k; }
+        r.rank = rank;
+    });
     var max = rows.length ? Math.max(0, rows[0].v) : 0;
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
     var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
@@ -464,8 +567,9 @@ function renderChart(){
     rows.forEach(function(r){
         var w = Math.max(0, r.v) / top * 100;
         html += '<div class="rt-bank">' + esc(r.bank) + '</div>' +
-            '<div class="rt-track">' + grid + '<div class="rt-bar" style="width:' + w + '%" title="' + esc(r.bank + ': ' + fmt(r.v)) + '"></div>' +
-            '<span class="rt-val" style="left:' + w + '%">' + fmt(r.v) + '</span></div>';
+            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(r.rank + ' место · ' + r.bank + ': ' + fmt(r.v)) + '">' +
+            '<span class="rt-rank">' + r.rank + '</span></div>' +
+            '<span class="rt-val" style="left:max(24px, ' + w + '%)">' + fmt(r.v) + '</span></div>';
     });
     html += '<div></div><div class="rt-axis">' + ticks.map(function(t){
         return '<span class="rt-tick" style="left:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
@@ -474,6 +578,51 @@ function renderChart(){
     html += '<div></div><div class="rt-qrow"><label for="ratingQuarter">Квартал</label><select id="ratingQuarter">' +
         qs.map(function(q){ return '<option value="' + esc(q) + '"' + (q === st.quarter ? ' selected' : '') + '>' + esc(q) + '</option>'; }).join('') +
         '</select></div></div>';
+    box.innerHTML = html;
+}
+
+function renderLoad(){
+    var box = byId('ratingLoadChart');
+    if (!box) return;
+    var d = st.data;
+    if (!d) { box.innerHTML = '<div class="rt-empty">Загрузка…</div>'; return; }
+    if (d.file_error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(d.file_error) + '</div>'; return; }
+    var L = d.load || {};
+    if (L.error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(L.error) + '</div>'; return; }
+    var rows = (L.rows || []).map(function(r){
+        var lead = Number(r.lead) || 0, member = Number(r.member) || 0;
+        return { bank: r.bank, lead: lead, member: member, total: lead + member };
+    }).sort(function(a, b){ return b.total - a.total || a.bank.localeCompare(b.bank, 'ru'); });
+    if (!rows.length) { box.innerHTML = '<div class="rt-empty">Нет данных о проектах</div>'; return; }
+    var H = 300;
+    var max = Math.max(0, rows[0].total);
+    var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
+    var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
+    function seg(cls, v, total, label){
+        if (!(v > 0)) return '';
+        var px = v / top * H;
+        return '<div class="rl-seg ' + cls + '" style="height:' + (v / total * 100) + '%" title="' + esc(label + ': ' + fmt2(v)) + '">' +
+            (px >= 15 ? fmt2(v) : '') + '</div>';
+    }
+    var html = '<div class="rl-chart">';
+    html += '<div class="rl-ylabel">Количество проектов</div>';
+    html += '<div class="rl-yticks">' + ticks.map(function(t){
+        return '<span class="rl-ytick" style="bottom:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
+    }).join('') + '</div>';
+    html += '<div class="rl-plot">' + ticks.slice(1).map(function(t){
+        return '<div class="rl-hgrid" style="bottom:' + (t / top * 100) + '%"></div>';
+    }).join('');
+    rows.forEach(function(r){
+        html += '<div class="rl-col"><div class="rl-stack" style="height:' + (Math.max(0, r.total) / top * 100) + '%">' +
+            seg('lead', r.lead, r.total, 'Руководитель') + seg('member', r.member, r.total, 'Участник') +
+            '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span></div></div>';
+    });
+    html += '</div>';
+    html += '<div class="rl-xlabels">' + rows.map(function(r){ return '<span>' + esc(r.bank) + '</span>'; }).join('') + '</div>';
+    html += '<div class="rl-xaxis-label">Банк</div>';
+    html += '<div class="rl-legend"><span><i style="background:#2563eb"></i>В качестве руководителя</span>' +
+        '<span><i style="background:#14b8a6"></i>В качестве участника</span></div>';
+    html += '</div>';
     box.innerHTML = html;
 }
 
@@ -498,7 +647,7 @@ function renderMeta(){
         inp.value = d.path || '';
     }
     var h = byId('ratingPathHint');
-    if (h) h.textContent = 'Лист «Рейтинг QlikSense». Относительный путь считается от папки core. Сейчас читается: ' + (d.resolved_path || '—');
+    if (h) h.textContent = 'Листы «Рейтинг QlikSense» и «Вовлечённость и загрузка ТБ.ПР». Относительный путь считается от папки core. Сейчас читается: ' + (d.resolved_path || '—');
 }
 
 function load(force){
@@ -510,11 +659,11 @@ function load(force){
             if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
             var changed = force || !st.data || d.version !== st.version || d.file_error !== st.data.file_error;
             st.data = d; st.version = d.version;
-            if (changed) renderChart();
+            if (changed) { renderChart(); renderLoad(); }
             renderMeta();
         })
         .catch(function(e){
-            if (!st.data) { st.data = { file_error: e.message || 'Ошибка загрузки', quarters: [], rows: [] }; renderChart(); }
+            if (!st.data) { st.data = { file_error: e.message || 'Ошибка загрузки', quarters: [], rows: [] }; renderChart(); renderLoad(); }
         })
         .then(function(){ st.busy = false; if (st.again) { st.again = false; load(true); } });
 }
@@ -534,7 +683,7 @@ function openUpload(){
         '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
         '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
         '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
-        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense», размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
+        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР». Размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
         '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div></div>';
     p.appendChild(ov);
     var dz = byId('ratingDrop');
