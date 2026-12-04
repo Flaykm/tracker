@@ -13,7 +13,13 @@ __description__ = 'Рейтинг: гистограмма баллов банк�
 
 import io
 import json
+import os
+import posixpath
+import re
+import secrets
 import threading
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +31,12 @@ DEFAULT_PATH = '../../tables/banks_by_season.xlsx'
 CORE_DIR = Path(__file__).resolve().parent.parent
 ALLOWED_EXT = ('.xlsx', '.xlsm')
 MAX_PATH_LEN = 1024
+MAX_UPLOAD = 10 * 1024 * 1024          # лимит загружаемого XLSX
+MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в резервном разборе
+UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
+_NS_M = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+_NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+_NS_P = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 
 _CACHE = {'key': None, 'data': None}
 _LOCK = threading.Lock()
@@ -51,38 +63,162 @@ def _num(v):
         return None
 
 
-def _parse(raw):
-    """XLSX bytes -> {'quarters': [...], 'rows': [{'bank', 'values'}]}."""
+def _rows_to_data(rows):
+    """Строки листа (кортежи значений, первая — заголовок) -> {'quarters', 'rows'}."""
+    it = iter(rows)
+    header = next(it, None)
+    if not header or not any(h is not None and str(h).strip() for h in header):
+        raise ValueError('Лист «' + SHEET_NAME + '» пустой или первая строка не заполнена')
+    cols = []  # (индекс колонки, название квартала)
+    for i, h in enumerate(header):
+        if i == 0:
+            continue
+        name = str(h).strip() if h is not None else ''
+        if name:
+            cols.append((i, name))
+    if not cols:
+        raise ValueError('В первой строке листа нет названий кварталов')
+    out = []
+    for r in it:
+        if not r:
+            continue
+        bank = str(r[0]).strip() if r[0] is not None else ''
+        if not bank:
+            continue
+        out.append({'bank': bank,
+                    'values': [_num(r[i]) if i < len(r) else None for i, _ in cols]})
+    return {'quarters': [n for _, n in cols], 'rows': out}
+
+
+def _parse_openpyxl(raw):
     import openpyxl
     wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     try:
         if SHEET_NAME not in wb.sheetnames:
             raise ValueError('В файле нет листа «' + SHEET_NAME + '»')
-        it = wb[SHEET_NAME].iter_rows(values_only=True)
-        header = next(it, None)
-        if not header:
-            raise ValueError('Лист «' + SHEET_NAME + '» пустой')
-        cols = []  # (индекс колонки, название квартала)
-        for i, h in enumerate(header):
-            if i == 0:
-                continue
-            name = str(h).strip() if h is not None else ''
-            if name:
-                cols.append((i, name))
-        if not cols:
-            raise ValueError('В первой строке листа нет названий кварталов')
-        rows = []
-        for r in it:
-            if not r:
-                continue
-            bank = str(r[0]).strip() if r[0] is not None else ''
-            if not bank:
-                continue
-            rows.append({'bank': bank,
-                         'values': [_num(r[i]) if i < len(r) else None for i, _ in cols]})
-        return {'quarters': [n for _, n in cols], 'rows': rows}
+        return _rows_to_data(wb[SHEET_NAME].iter_rows(values_only=True))
     finally:
         wb.close()
+
+
+def _col_index(ref):
+    m = re.match(r'([A-Za-z]+)', ref or '')
+    if not m:
+        return None
+    n = 0
+    for ch in m.group(1).upper():
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+
+
+def _row_index(ref):
+    m = re.search(r'(\d+)$', ref or '')
+    return int(m.group(1)) if m else None
+
+
+def _parse_xml(raw):
+    """Резервный разбор XLSX напрямую из XML (без стилей) — для книг, которые
+    openpyxl не открывает (нестандартные стили/выгрузки из внешних систем)."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        def part(name):
+            info = z.getinfo(name)
+            if info.file_size > MAX_XML_PART:
+                raise ValueError('Лист слишком большой')
+            return ET.fromstring(z.read(info))
+        names = set(z.namelist())
+        wb = part('xl/workbook.xml')
+        rid = None
+        for sh in wb.iter(_NS_M + 'sheet'):
+            if (sh.get('name') or '').strip() == SHEET_NAME:
+                rid = sh.get(_NS_R + 'id')
+                break
+        if rid is None:
+            raise ValueError('В файле нет листа «' + SHEET_NAME + '»')
+        sheet_path = None
+        shared_path = 'xl/sharedStrings.xml'
+        for rel in part('xl/_rels/workbook.xml.rels').iter(_NS_P + 'Relationship'):
+            tgt = rel.get('Target') or ''
+            full = tgt.lstrip('/') if tgt.startswith('/') else posixpath.normpath(posixpath.join('xl', tgt))
+            if rel.get('Id') == rid:
+                sheet_path = full
+            if (rel.get('Type') or '').endswith('/sharedStrings'):
+                shared_path = full
+        if not sheet_path or sheet_path not in names:
+            raise ValueError('Лист «' + SHEET_NAME + '» повреждён')
+        shared = []
+        if shared_path in names:
+            for si in part(shared_path).iter(_NS_M + 'si'):
+                # фонетические подсказки (rPh) в текст не входят
+                txt = []
+                for ch in si:
+                    if ch.tag == _NS_M + 't':
+                        txt.append(ch.text or '')
+                    elif ch.tag == _NS_M + 'r':
+                        txt.extend(t.text or '' for t in ch.iter(_NS_M + 't'))
+                shared.append(''.join(txt))
+        grid = {}
+        next_row = 1
+        for row in part(sheet_path).iter(_NS_M + 'row'):
+            ri = int(row.get('r')) if (row.get('r') or '').isdigit() else next_row
+            next_row = ri + 1
+            vals, ci = {}, 0
+            for c in row.findall(_NS_M + 'c'):
+                col = _col_index(c.get('r'))
+                if col is None:
+                    col = ci
+                ci = col + 1
+                t = c.get('t') or 'n'
+                v = c.find(_NS_M + 'v')
+                vt = v.text if v is not None else None
+                if t == 's':
+                    val = shared[int(vt)] if vt and vt.isdigit() and int(vt) < len(shared) else None
+                elif t == 'inlineStr':
+                    isn = c.find(_NS_M + 'is')
+                    val = ''.join(x.text or '' for x in isn.iter(_NS_M + 't')) if isn is not None else None
+                elif t == 'str':
+                    val = vt
+                elif t in ('b', 'e'):
+                    val = None
+                else:
+                    try:
+                        val = float(vt) if vt not in (None, '') else None
+                    except ValueError:
+                        val = None
+                vals[col] = val
+            if vals:
+                grid[ri] = tuple(vals.get(i) for i in range(max(vals) + 1))
+        if not grid:
+            raise ValueError('Лист «' + SHEET_NAME + '» пустой')
+        return _rows_to_data([grid.get(i, ()) for i in range(1, max(grid) + 1)])
+
+
+def _parse(raw):
+    """XLSX bytes -> {'quarters', 'rows'}. ValueError — с понятной причиной для UI."""
+    if not raw:
+        raise ValueError('Файл пустой')
+    if raw[:4] == b'\xd0\xcf\x11\xe0':
+        raise ValueError('Это не XLSX-книга: файл в старом формате .xls или защищён паролем / '
+                         'меткой конфиденциальности. Откройте его в Excel и сохраните как '
+                         '«Книга Excel (*.xlsx)» без пароля и шифрования')
+    if raw[:2] != b'PK':
+        raise ValueError('Это не XLSX-книга (похоже на CSV, HTML или текст с расширением .xlsx). '
+                         'Откройте файл в Excel и сохраните как «Книга Excel (*.xlsx)»')
+    first_err = None
+    try:
+        return _parse_openpyxl(raw)
+    except ValueError:
+        raise
+    except Exception as e:  # ImportError, ошибки стилей и т.п. — пробуем резервный разбор
+        first_err = e
+        print('[rating] openpyxl не разобрал файл: %s: %s' % (type(e).__name__, e))
+    try:
+        return _parse_xml(raw)
+    except ValueError:
+        raise
+    except Exception as e:
+        print('[rating] резервный разбор не удался: %s: %s' % (type(e).__name__, e))
+        raise ValueError('Файл повреждён или имеет неподдерживаемую структуру XLSX (%s)'
+                         % type(first_err or e).__name__)
 
 
 def _load(resolved):
@@ -105,12 +241,7 @@ def _load(resolved):
         raw = resolved.read_bytes()  # копия в память: файл может быть открыт в Excel
     except OSError:
         raise ValueError('Не удалось прочитать файл таблицы (возможно, он занят)')
-    try:
-        data = _parse(raw)
-    except ValueError:
-        raise
-    except Exception:
-        raise ValueError('Файл не удалось разобрать как XLSX')
+    data = _parse(raw)
     data['version'] = '%d-%d' % (st.st_mtime_ns, st.st_size)
     data['updated_at'] = datetime.fromtimestamp(st.st_mtime).strftime('%d.%m.%Y %H:%M')
     with _LOCK:
@@ -185,15 +316,61 @@ def register(app, db, hooks):
             return jsonify({'success': False, 'error': 'Некорректный путь'}), 400
         old = _path_setting()
         db.set_setting(SETTING_KEY, path_str)
+        _audit(u, 'update', 'rating_path', {'old': old, 'new': path_str})
+        return jsonify({'success': True, 'path': path_str, 'resolved_path': str(resolved),
+                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
+
+    @app.route('/api/plugins/rating/upload', methods=['POST'])
+    def _rating_upload():
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') != 'admin':
+            return jsonify({'success': False, 'error': 'Загружать таблицу может только администратор'}), 403
+        if request.content_length and request.content_length > MAX_UPLOAD + 256 * 1024:
+            return jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400
+        f = request.files.get('file')
+        if not f or not f.filename:
+            return jsonify({'success': False, 'error': 'Файл не выбран'}), 400
+        name = Path(f.filename.replace('\\', '/')).name[:255]
+        if Path(name).suffix.lower() not in ALLOWED_EXT:
+            return jsonify({'success': False, 'error': 'Нужен файл .xlsx'}), 400
+        raw = f.stream.read(MAX_UPLOAD + 1)
+        if len(raw) > MAX_UPLOAD:
+            return jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400
+        try:
+            data = _parse(raw)
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        dest = _resolve(UPLOAD_REL)
+        tmp = dest.with_name('.rating_' + secrets.token_hex(6) + '.tmp')
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(raw)
+            os.replace(str(tmp), str(dest))
+        except OSError as e:
+            print('[rating] upload save: ' + str(e))
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return jsonify({'success': False, 'error': 'Не удалось сохранить файл на сервере'}), 500
+        old = _path_setting()
+        db.set_setting(SETTING_KEY, UPLOAD_REL)
+        with _LOCK:
+            _CACHE['key'] = None
+        _audit(u, 'upload', 'rating_file', {'old_path': old, 'new_path': UPLOAD_REL,
+                                            'file': name, 'size': len(raw)})
+        return jsonify({'success': True, 'path': UPLOAD_REL, 'resolved_path': str(dest), 'file': name,
+                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
+
+    def _audit(u, kind, entity, details):
         try:
             db.exec('INSERT INTO audit_log (ts, user_id, username, kind, entity, entity_id, details) VALUES (?,?,?,?,?,?,?)',
                     (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), u.get('id'), u.get('username', ''),
-                     'update', 'rating_path', SETTING_KEY,
-                     json.dumps({'old': old, 'new': path_str}, ensure_ascii=False)))
+                     kind, entity, SETTING_KEY, json.dumps(details, ensure_ascii=False)))
         except Exception as _e:
             print('[rating] audit: ' + str(_e))
-        return jsonify({'success': True, 'path': path_str, 'resolved_path': str(resolved),
-                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
 
 
 _JS = r"""
@@ -203,7 +380,8 @@ if (window.__trkRatingV1) return;
 window.__trkRatingV1 = true;
 
 var POLL_MS = 30000;
-var st = { data: null, quarter: '', version: '', timer: null, busy: false };
+var st = { data: null, quarter: '', version: '', timer: null, busy: false, again: false, uploading: false };
+var MAX_UPLOAD = 10 * 1024 * 1024;
 
 function byId(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
@@ -239,7 +417,20 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-error{color:#e74c3c}',
       '#panel-rating .rt-admin{margin-top:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
       '#panel-rating .rt-admin input{flex:1 1 360px;min-width:0}',
-      '#panel-rating .rt-admin-hint{flex-basis:100%;font-size:12px;color:var(--trk-meta);word-break:break-all}'
+      '#panel-rating .rt-admin-hint{flex-basis:100%;font-size:12px;color:var(--trk-meta);word-break:break-all}',
+      '#panel-rating .rt-modal{position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px}',
+      '#panel-rating .rt-modal-box{background:var(--trk-card-bg);border:1px solid var(--trk-card-border);border-radius:var(--trk-radius,16px);padding:18px 20px;width:min(520px,100%);box-shadow:0 12px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:12px}',
+      '#panel-rating .rt-modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px}',
+      '#panel-rating .rt-modal-title{font-weight:700;font-size:1.05rem;color:var(--trk-text)}',
+      '#panel-rating .rt-modal-x{background:none;border:0;font-size:24px;line-height:1;color:var(--trk-meta);cursor:pointer;padding:0 4px}',
+      '#panel-rating .rt-drop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:30px 16px;border:2px dashed var(--trk-input-border);border-radius:12px;cursor:pointer;text-align:center;color:var(--trk-text);transition:border-color .15s,background .15s}',
+      '#panel-rating .rt-drop:focus-visible{outline:2px solid #2e9e4f;outline-offset:2px}',
+      '#panel-rating .rt-drop.over{border-color:#2e9e4f;background:rgba(46,158,79,.1)}',
+      '#panel-rating .rt-drop.busy{opacity:.6;pointer-events:none}',
+      '#panel-rating .rt-drop-icon{font-size:34px;line-height:1}',
+      '#panel-rating .rt-drop-text{font-weight:600}',
+      '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
+      '#panel-rating .rt-upload-status.err{color:#e74c3c}'
     ].join('\n');
     document.head.appendChild(s);
 })();
@@ -299,6 +490,7 @@ function renderMeta(){
         a.innerHTML = '<label for="ratingPathInput" class="rt-meta">Путь к файлу таблицы</label>' +
             '<input type="text" id="ratingPathInput" autocomplete="off" spellcheck="false">' +
             '<button type="button" class="btn btn-primary" id="ratingPathSave">Сохранить</button>' +
+            '<button type="button" class="btn" id="ratingUploadOpen">📂 Загрузить файл…</button>' +
             '<div class="rt-admin-hint" id="ratingPathHint"></div>';
         inp = byId('ratingPathInput');
         inp.value = d.path || '';
@@ -310,7 +502,7 @@ function renderMeta(){
 }
 
 function load(force){
-    if (st.busy) return;
+    if (st.busy) { if (force) st.again = true; return; }
     st.busy = true;
     fetch('/api/plugins/rating/data', { credentials: 'same-origin', cache: 'no-store' })
         .then(function(r){ return r.json(); })
@@ -324,8 +516,110 @@ function load(force){
         .catch(function(e){
             if (!st.data) { st.data = { file_error: e.message || 'Ошибка загрузки', quarters: [], rows: [] }; renderChart(); }
         })
-        .then(function(){ st.busy = false; });
+        .then(function(){ st.busy = false; if (st.again) { st.again = false; load(true); } });
 }
+
+/* ---- загрузка файла (admin): выбор с компьютера или перенос в окно ---- */
+function uploadModal(){ return byId('ratingUploadModal'); }
+function openUpload(){
+    var p = panel();
+    if (!p || uploadModal()) return;
+    var ov = document.createElement('div');
+    ov.id = 'ratingUploadModal';
+    ov.className = 'rt-modal';
+    ov.innerHTML = '<div class="rt-modal-box" role="dialog" aria-modal="true" aria-labelledby="ratingUploadTitle">' +
+        '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingUploadTitle">Загрузка таблицы рейтинга</div>' +
+        '<button type="button" class="rt-modal-x" id="ratingUploadClose" aria-label="Закрыть">×</button></div>' +
+        '<label class="rt-drop" id="ratingDrop" tabindex="0">' +
+        '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
+        '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
+        '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
+        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense», размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
+        '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div></div>';
+    p.appendChild(ov);
+    var dz = byId('ratingDrop');
+    if (dz) dz.focus();
+}
+function closeUpload(){
+    if (st.uploading) return;
+    var m = uploadModal();
+    if (m && m.parentNode) m.parentNode.removeChild(m);
+    var b = byId('ratingUploadOpen');
+    if (b) b.focus();
+}
+function setUploadStatus(text, isErr){
+    var s = byId('ratingUploadStatus');
+    if (!s) return;
+    s.textContent = text || '';
+    s.classList.toggle('err', !!isErr);
+}
+function uploadFile(file){
+    if (!file || st.uploading) return;
+    if (!/\.(xlsx|xlsm)$/i.test(file.name || '')) { setUploadStatus('❌ Нужен файл .xlsx', true); return; }
+    if (file.size > MAX_UPLOAD) { setUploadStatus('❌ Файл больше 10 МБ', true); return; }
+    st.uploading = true;
+    var dz = byId('ratingDrop');
+    if (dz) dz.classList.add('busy');
+    setUploadStatus('Загрузка «' + file.name + '»…', false);
+    var fd = new FormData();
+    fd.append('file', file, file.name);
+    window.trkApiJson('/api/plugins/rating/upload', { method: 'POST', body: fd, label: 'Загрузка таблицы' })
+        .then(function(r){
+            if (!r.success) throw new Error(r.error || 'Ошибка');
+            st.uploading = false;
+            var inp = byId('ratingPathInput');
+            if (inp) { delete inp.dataset.dirty; inp.value = r.path || ''; }
+            if (window.trkNotify) window.trkNotify('✅ Файл «' + r.file + '» загружен: банков ' + r.banks + ', кварталов ' + r.quarters, 'success');
+            closeUpload();
+            load(true);
+        })
+        .catch(function(err){
+            st.uploading = false;
+            setUploadStatus('❌ ' + (err && err.message || err), true);
+        })
+        .then(function(){
+            var d2 = byId('ratingDrop'); if (d2) d2.classList.remove('busy');
+            var fi = byId('ratingFileInput'); if (fi) fi.value = '';
+        });
+}
+function inDrop(t){ return !!(t && t.closest && t.closest('#ratingDrop')); }
+function hasFiles(e){
+    var dt = e.dataTransfer;
+    if (!dt || !dt.types) return false;
+    for (var i = 0; i < dt.types.length; i++) if (dt.types[i] === 'Files') return true;
+    return false;
+}
+['dragenter', 'dragover'].forEach(function(type){
+    document.addEventListener(type, function(e){
+        if (!uploadModal() || !hasFiles(e)) return;
+        e.preventDefault();  // иначе браузер откроет файл вместо загрузки
+        var dz = byId('ratingDrop');
+        if (dz) dz.classList.toggle('over', inDrop(e.target));
+        if (e.dataTransfer) e.dataTransfer.dropEffect = inDrop(e.target) ? 'copy' : 'none';
+    });
+});
+document.addEventListener('dragleave', function(e){
+    var dz = byId('ratingDrop');
+    if (dz && inDrop(e.target) && !inDrop(e.relatedTarget)) dz.classList.remove('over');
+});
+document.addEventListener('drop', function(e){
+    if (!uploadModal() || !hasFiles(e)) return;
+    e.preventDefault();
+    var dz = byId('ratingDrop');
+    if (dz) dz.classList.remove('over');
+    if (!inDrop(e.target)) return;
+    var files = e.dataTransfer.files;
+    if (files.length > 1) { setUploadStatus('❌ Перетащите один файл', true); return; }
+    uploadFile(files[0]);
+});
+document.addEventListener('keydown', function(e){
+    if (!uploadModal()) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeUpload(); return; }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.id === 'ratingDrop') {
+        e.preventDefault();
+        var fi = byId('ratingFileInput'); if (fi && !st.uploading) fi.click();
+    }
+});
 
 function startPolling(){
     stopPolling();
@@ -342,6 +636,8 @@ document.addEventListener('click', function(e){
     if (!e.target || !e.target.closest) return;
     if (e.target.closest('.tracker-tab[data-tab="rating"]')) { setTimeout(activate, 0); return; }
     if (e.target.closest('.tracker-tab[data-tab]') && !e.target.closest('.tracker-tab[data-tab="stats"]')) stopPolling();
+    if (e.target.closest('#ratingUploadOpen')) { openUpload(); return; }
+    if (e.target.closest('#ratingUploadClose') || (e.target.id === 'ratingUploadModal')) { closeUpload(); return; }
     if (e.target.closest('#ratingPathSave')) {
         var inp = byId('ratingPathInput');
         var path = inp ? inp.value.trim() : '';
@@ -359,6 +655,7 @@ document.addEventListener('click', function(e){
 document.addEventListener('input', function(e){ if (e.target && e.target.id === 'ratingPathInput') e.target.dataset.dirty = '1'; });
 document.addEventListener('change', function(e){
     if (e.target && e.target.id === 'ratingQuarter') { st.quarter = e.target.value; renderChart(); }
+    if (e.target && e.target.id === 'ratingFileInput' && e.target.files && e.target.files[0]) uploadFile(e.target.files[0]);
 });
 document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'visible' && isActive()) load(false); });
 
