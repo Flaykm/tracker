@@ -21,6 +21,7 @@
 | `pockets.py` | Справочник карманов и годовые планы. Реальные endpoints: `/plugins-assets/pockets.js`, `/api/plugins/pockets/data`, `/save`, `/bulk`, `/delete`, `/plan/save`, `/plan/delete`. Таблицы создаются/мигрируются приложением. Обновление имени кармана может обновлять `tasks.pocket` с учётом направления и года. |
 | `pull_task_summary.py` | Сводит отметки в агрегаты задачи через hook `on_log_save`; если исходная строка не найдена, старые агрегаты сохраняются. Не является удалением отметок. |
 | `pulse.py` | Пульс/оперативные показатели и связанные UI/API. |
+| `rating.py` | Вкладка «Рейтинг»: баллы банков по кварталам из листа «Рейтинг QlikSense» XLSX-файла (openpyxl). Endpoints: `/plugins-assets/rating.js`, `/api/plugins/rating/data`, `/api/plugins/rating/path`. Путь к файлу хранится в settings (`rating.xlsx_path`), относительный считается от `core/`, по умолчанию `../../tables/banks_by_season.xlsx`; менять его может только admin. Файл перечитывается при изменении mtime/size. Разметка панели — в `tracker.html`. |
 | `reminders.py` | Напоминания и их startup/API контур. |
 | `stats_teams.py` | Командная статистика и её API/UI. |
 | `svod.py` | Сводные расчёты и API `/api/plugins/svod/weekly`, `/data`, `/export`; содержит `weekly_compute`, XLSX/HTML helpers. Читает task-level overrides и extensions из Gantt-контура. |

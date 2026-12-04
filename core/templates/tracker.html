@@ -71,7 +71,24 @@
         </div>
         {# PATCH: кнопка «Свод» убрана из верхнего ряда — теперь пункт меню «Статистика» (панель #panel-summary остаётся в DOM). #}
         {% if P.get('tab.stats') %}<button class="tracker-tab{% if AT == 'stats' %} active{% endif %}" data-tab="stats"><span>📈</span><span>Статистика</span></button>{% endif %}
+        {% if 'rating' in (loaded_plugins or []) %}<button class="tracker-tab{% if AT == 'rating' %} active{% endif %}" data-tab="rating" id="ratingTabBtn"><span>🏆</span><span>Рейтинг</span></button>{% endif %}
     </div>
+
+    <!-- ============================== РЕЙТИНГ ============================== -->
+    {% if 'rating' in (loaded_plugins or []) %}
+    <div class="tracker-panel{% if AT == 'rating' %} active{% endif %}" id="panel-rating">
+        <div class="rt-wrap">
+            <div class="rt-head">
+                <div class="rt-title">🏆 Рейтинг</div>
+                <div class="rt-meta" id="ratingMeta"></div>
+            </div>
+            <div class="rt-card">
+                <div id="ratingChart"><div class="rt-empty">Загрузка…</div></div>
+            </div>
+            <div class="rt-admin" id="ratingAdmin" hidden></div>
+        </div>
+    </div>
+    {% endif %}
 
     <!-- ============================== ДАШБОРДЫ ============================== -->
     <div class="tracker-panel{% if AT == 'dashboards' %} active{% endif %}" id="panel-dashboards">
@@ -881,6 +898,6 @@
 {% for _pl in ['updater', 'task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {# «Загрузка сотрудников» (capacity) и «Статистика по командам» (stats_teams) убраны из меню «Статистика»; страницы плагинов остались #}
-{% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets'] %}{% if _pl in LP %}
+{% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets', 'rating'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {% endblock %}
