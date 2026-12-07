@@ -53,7 +53,7 @@ MAX_UPLOAD = 10 * 1024 * 1024          # лимит загружаемого XLS
 MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в резервном разборе
 UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
 PROJECTS_SKIP_COLS = ('номер', 'дата обновления')  # столбцы листа проектов, которые не показываются
-ORDER_COL = '№'                          # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
+ORDER_COL = 'Порядковый номер'           # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
 EDIT_MAX_CELLS = 500                   # правок за один запрос /cells
 EDIT_MAX_LEN = 32000                   # символов в одной ячейке (лимит Excel — 32767)
 RE_EDIT_NUM = re.compile(r'^[+-]?\d+(?:[.,]\d+)?$')
@@ -453,116 +453,6 @@ def _edit_value(raw, old, date_col):
     return t
 
 
-_RE_CELL_REF = re.compile(r'^([A-Z]+)(\d+)$')
-
-
-def _col_letters(n):
-    s = ''
-    while n:
-        n, r = divmod(n - 1, 26)
-        s = chr(65 + r) + s
-    return s
-
-
-def _col_index(letters):
-    n = 0
-    for ch in letters:
-        n = n * 26 + ord(ch) - 64
-    return n
-
-
-def _xml_text(t):
-    t = t.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-    return ''.join(ch for ch in t if ch in '\t\n' or ord(ch) >= 32)  # управляющие символы XML не допускает
-
-
-def _patch_xlsx(raw, sheet_title, patches):
-    """Меняет ячейки одного листа прямо в XML внутри XLSX; остальные части книги (формулы с их
-    значениями, стили, рисунки, диаграммы, другие листы) копируются байт в байт.
-    patches: {(row, col): value} — value: None / str / int / float / datetime."""
-    zin = zipfile.ZipFile(io.BytesIO(raw))
-    names = zin.namelist()
-    ns = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main',
-          'r': 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
-          'p': 'http://schemas.openxmlformats.org/package/2006/relationships'}
-    wbx = zin.read('xl/workbook.xml')
-    rid = None
-    for sh in ET.fromstring(wbx).iter('{%s}sheet' % ns['m']):
-        if sh.get('name') == sheet_title:
-            rid = sh.get('{%s}id' % ns['r'])
-    target = None
-    for rel in ET.fromstring(zin.read('xl/_rels/workbook.xml.rels')).iter('{%s}Relationship' % ns['p']):
-        if rel.get('Id') == rid:
-            target = rel.get('Target')
-    if not target:
-        raise ValueError('Не найден лист «%s» в файле' % sheet_title)
-    part = target.lstrip('/') if target.startswith('/') else posixpath.normpath(posixpath.join('xl', target))
-    if part not in names:
-        raise ValueError('Не найден лист «%s» в файле' % sheet_title)
-    xml = zin.read(part).decode('utf-8')
-    if '<row' not in xml or '<c ' not in xml:
-        raise ValueError('Формат листа не поддерживается для правки из трекера — правьте файл в Excel')
-    wb_text = wbx.decode('utf-8')
-    base = datetime(1904, 1, 1) if re.search(r'date1904="(1|true)"', wb_text) else datetime(1899, 12, 30)
-
-    def date_style(col):  # стиль даты: берём у соседней ячейки этого столбца
-        for m in re.finditer(r'<c\b[^>]*\br="' + _col_letters(col) + r'\d+"[^>]*\bs="(\d+)"', xml):
-            return m.group(1)
-        return None
-
-    def cell_xml(ref, style, v):
-        sa = ' s="%s"' % style if style else ''
-        if v is None or v == '':
-            return '<c r="%s"%s/>' % (ref, sa)
-        if isinstance(v, datetime):
-            d = v - base
-            return '<c r="%s"%s><v>%s</v></c>' % (ref, sa, repr(d.days + d.seconds / 86400.0).rstrip('0').rstrip('.'))
-        if isinstance(v, bool):
-            return '<c r="%s"%s t="b"><v>%d</v></c>' % (ref, sa, int(v))
-        if isinstance(v, (int, float)):
-            return '<c r="%s"%s><v>%s</v></c>' % (ref, sa, repr(v))
-        return '<c r="%s"%s t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, sa, _xml_text(str(v)))
-
-    for (row, col), v in sorted(patches.items()):
-        ref = _col_letters(col) + str(row)
-        rm = re.search(r'<row\b[^>]*\br="%d"[^>]*?(?:/>|>(.*?)</row>)' % row, xml, re.S)
-        if not rm:
-            raise ValueError('Строка %d не найдена на листе — правьте файл в Excel' % row)
-        body = rm.group(1) or ''
-        cm = re.search(r'<c\b[^>]*\br="%s"[^>]*?(?:/>|>.*?</c>)' % ref, body, re.S)
-        style = None
-        if cm:
-            sm = re.search(r'\bs="(\d+)"', cm.group(0)[:cm.group(0).find('>') + 1])
-            style = sm.group(1) if sm else None
-        if isinstance(v, datetime) and not style:
-            style = date_style(col)
-        new_c = cell_xml(ref, style, v)
-        if cm:
-            body = body[:cm.start()] + new_c + body[cm.end():]
-        else:  # ячейки не было: вставляем по порядку столбцов
-            pos = len(body)
-            for m in re.finditer(r'<c\b[^>]*\br="([A-Z]+)\d+"', body):
-                if _col_index(m.group(1)) > col:
-                    pos = m.start()
-                    break
-            body = body[:pos] + new_c + body[pos:]
-        head = rm.group(0)
-        head = head[:head.find('>') + 1]
-        if head.endswith('/>'):
-            head = head[:-2] + '>'
-        xml = xml[:rm.start()] + head + body + '</row>' + xml[rm.end():]
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, 'w') as zout:
-        for info in zin.infolist():
-            data = zin.read(info.filename)
-            if info.filename == part:
-                data = xml.encode('utf-8')
-            elif info.filename == 'xl/workbook.xml' and '<calcPr' in wb_text and 'fullCalcOnLoad' not in wb_text:
-                data = wb_text.replace('<calcPr', '<calcPr fullCalcOnLoad="1"', 1).encode('utf-8')  # Excel пересчитает формулы
-            zout.writestr(info, data)
-    return out.getvalue()
-
-
 def _save_cells(resolved, version, edits):
     """Пишет правки в лист проектов XLSX. edits: [{'k', 'j', 'name', 'value'}] —
     k = порядковый номер строки, j = индекс столбца в ответе /data, name — его заголовок.
@@ -579,16 +469,22 @@ def _save_cells(resolved, version, edits):
             raise ValueError('Не удалось прочитать файл таблицы')
         if version != '%d-%d' % (st.st_mtime_ns, st.st_size):
             raise EditConflict('Файл таблицы изменился после загрузки. Данные обновлены — повторите правку')
-        # openpyxl здесь только читает: что и где менять. Пишем точечно в XML листа (_patch_xlsx),
-        # иначе openpyxl при сохранении теряет значения формул, рисунки и диаграммы книги
-        wb = openpyxl.load_workbook(io.BytesIO(raw))
+        keep_vba = resolved.suffix.lower() == '.xlsm'
+        wb = openpyxl.load_workbook(io.BytesIO(raw), keep_vba=keep_vba)
+        for w in wb.worksheets:  # openpyxl не пересчитывает формулы: после сохранения их значения пропадут
+            for row in w.iter_rows():
+                for c in row:
+                    if c.data_type == 'f':
+                        raise ValueError('В книге есть формулы (лист «%s», %s). После сохранения из трекера '
+                                         'их значения пропадут до пересчёта в Excel, поэтому править такую книгу '
+                                         'нужно в Excel' % (w.title, c.coordinate))
         ws = next((wb[sn] for sn in wb.sheetnames if _norm(sn) == _norm(PROJECTS_SHEET)), None)
         if ws is None:
             raise ValueError('В файле нет листа «' + PROJECTS_SHEET + '»')
         info = _rows_to_projects(list(ws.iter_rows(min_row=1, values_only=True)))
         cols, src, hdr = info['columns'], info['src_cols'], info['header_row']
         body_len = ws.max_row - hdr
-        patches = {}
+        changed = 0
         for e in edits:
             try:
                 k, j = int(e.get('k')), int(e.get('j'))
@@ -608,16 +504,18 @@ def _save_cells(resolved, version, edits):
             cell = ws.cell(row=hdr + k, column=src[j])
             if isinstance(cell, MergedCell):
                 raise ValueError('Ячейка %s входит в объединённую область' % cell.coordinate)
-            if cell.data_type == 'f':
-                raise ValueError('В ячейке %s формула — её нужно править в Excel' % cell.coordinate)
             new = _edit_value(val, cell.value, _norm(cols[j]).startswith('дата'))
             if new == cell.value:
                 continue
-            patches[(cell.row, cell.column)] = new
-        if not patches:
+            cell.value = new
+            if isinstance(new, datetime):
+                cell.number_format = 'DD.MM.YYYY'
+            changed += 1
+        if not changed:
             return 0
-        changed = len(patches)
-        new_raw = _patch_xlsx(raw, ws.title, patches)
+        buf = io.BytesIO()
+        wb.save(buf)
+        new_raw = buf.getvalue()
         _parse(new_raw)  # книга после правки должна читаться так же, как исходная
         backup = resolved.with_name(resolved.stem + '.before_edit' + resolved.suffix)
         tmp = resolved.with_name('.rating_' + secrets.token_hex(6) + '.tmp')
@@ -874,7 +772,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-title{font-size:1.25rem;font-weight:700;color:var(--trk-text)}',
       '#panel-rating .rt-meta{font-size:12px;color:var(--trk-meta)}',
       '#panel-rating .rt-card{background:var(--trk-card-bg);border:1px solid var(--trk-card-border);border-radius:var(--trk-radius,16px);padding:18px 22px}',
-      '#panel-rating .rt-chart{display:grid;grid-template-columns:max-content 1fr;column-gap:12px;row-gap:6px;align-items:center;padding-right:14px}',
+      '#panel-rating .rt-chart{display:grid;grid-template-columns:max-content 1fr;column-gap:12px;row-gap:6px;align-items:center}',
       '#panel-rating .rt-bank{font-weight:600;color:var(--trk-text);text-align:right;white-space:nowrap;font-size:13px}',
       '#panel-rating .rt-track{position:relative;height:24px;border-left:1px solid var(--trk-meta)}',
       '#panel-rating .rt-grid{position:absolute;top:-3px;bottom:-3px;width:0;border-left:1px dashed var(--trk-card-border)}',
@@ -884,7 +782,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-bank .rt-rank-in.rt-rank-w{width:34px}',
       '#panel-rating .rt-bank .rt-rank-in.rt-rank-top{background:#f5d76e;color:#1b1b1b}',
       '#panel-rating .ry-bar{display:flex;background:none;overflow:hidden;min-width:0}',
-      '#panel-rating .ry-seg{min-width:28px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;box-shadow:inset -1px 0 0 rgba(0,0,0,.18)}',
+      '#panel-rating .ry-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;overflow:hidden;white-space:nowrap;box-shadow:inset -1px 0 0 rgba(0,0,0,.18)}',
       '#panel-rating .ry-seg:last-child{box-shadow:none}',
       '#panel-rating .ry-q0{background:#9ad5ae;color:#0c2a16}',
       '#panel-rating .ry-q1{background:#5dbb7c;color:#0c2a16}',
@@ -1096,7 +994,7 @@ function prepProjects(p){
         var best = ['number', 'date', 'season'].sort(function(a, b){ return cnt[b] - cnt[a]; })[0];
         proj.cutW[j] = CUT_WORDS[norm(raw[j])] || 0;
         proj.cut[j] = proj.cutW[j] ? 0 : (maxLen > 120 ? CUT_LONG : 0);
-        proj.width[j] = norm(raw[j]) === '№' ? 0 :
+        proj.width[j] = norm(raw[j]) === 'порядковый номер' ? 0 :
             (proj.cut[j] || proj.cutW[j]) ? 3 : (maxLen > 8 || String(raw[j]).length > 12) ? 2 : 1;
         return (n && cnt[best] * 2 >= n) ? best : 'text';
     });
@@ -1210,7 +1108,7 @@ function renderProjTools(){
         '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
         '<div class="rp-zoom"><label for="rpZoom">Масштаб</label>' +
-        '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="10" value="' + proj.zoom + '">' +
+        '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" value="' + proj.zoom + '">' +
         '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>';
     syncEditUi();
 }
@@ -1223,8 +1121,7 @@ function syncEditUi(){
     b.classList.toggle('on', proj.edit);
     b.setAttribute('aria-pressed', proj.edit ? 'true' : 'false');
     b.title = proj.edit ? 'Выйти из режима редактирования' : 'Режим редактирования: правки сохраняются в файл таблицы';
-    var n = Object.keys(proj.pend).length, e = proj.ed;
-    if (e && !((e.i + ':' + e.j) in proj.pend) && e.ta.value.replace(/\r\n?/g, '\n').trim() !== String(proj.rows[e.i].text[e.j]).trim()) n++;  // открытая ячейка уже изменена
+    var n = Object.keys(proj.pend).length;
     sv.hidden = !proj.edit;
     sv.disabled = !n || proj.saving;
     sv.textContent = proj.saving ? 'Сохранение…' : 'Сохранить' + (n ? ' (' + n + ')' : '');
@@ -1325,7 +1222,6 @@ function openEditor(td){
     var ta = td.querySelector('textarea');
     ta.value = val;
     proj.ed = { td: td, i: i, j: j, ta: ta };
-    ta.addEventListener('input', syncEditUi);
     ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 function commitEditor(cancel){  // поле ввода -> правка в proj.pend (или отмена), ячейка снова текстом
@@ -1762,7 +1658,6 @@ function sliderModel(){
     var recent = [], earlier = [], yearQs = [];
     qs.forEach(function(q, j){
         var y = qYear(q);
-        if (year != null && y != null && y > year) return;  // кварталы новее последнего с баллами (пустые) не показываем
         if (year != null && y != null && y < year - 1) earlier.push(j); else recent.push(j);
         if (year != null && y === year && hasScores(j)) yearQs.push(j);
     });
@@ -1893,14 +1788,12 @@ function quarterRanks(qi){
     var rows = ((st.data && st.data.rows) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
         .filter(function(r){ return isNum(r.v); })
         .sort(function(a, b){ return b.v - a.v || a.bank.localeCompare(b.bank, 'ru'); });
-    // место: одинаковые баллы (до 3 знаков) — всем среднее арифметическое занятых позиций (2-я и 3-я -> 2,5);
-    // pos — первая позиция группы: по ней подсвечиваются первые пять
-    for (var i = 0; i < rows.length;) {
-        var j = i, k = Math.round(rows[i].v * 1000);
-        while (j + 1 < rows.length && Math.round(rows[j + 1].v * 1000) === k) j++;
-        for (var n = i; n <= j; n++) { rows[n].rank = (i + j) / 2 + 1; rows[n].pos = i + 1; }
-        i = j + 1;
-    }
+    var prevKey = null, rank = 0;
+    rows.forEach(function(r, i){  // место: одинаковые баллы (до 3 знаков) делят место
+        var k = Math.round(r.v * 1000);
+        if (k !== prevKey) { rank = i + 1; prevKey = k; }
+        r.rank = rank;
+    });
     return rows;
 }
 /* «Итог за год»: сумма мест банка за кварталы года, где есть баллы; меньше сумма — выше место.
@@ -1918,12 +1811,11 @@ function yearRows(m){
     for (var i = 0; i < rows.length;) {
         var j = i;
         while (j + 1 < rows.length && rows[j + 1].v === rows[i].v) j++;
-        for (var k = i; k <= j; k++) { rows[k].rank = (i + j) / 2 + 1; rows[k].pos = i + 1; }
+        for (var k = i; k <= j; k++) rows[k].rank = (i + j) / 2 + 1;
         i = j + 1;
     }
     return rows;
 }
-var SEG_MIN = 28;  // «Итог года»: ширина части столбца не меньше 28 px — место «1» не сжимается
 function fmtPlace(p){ return String(p).replace('.', ','); }
 function renderBars(){
     var box = byId('ratingBars'), d = st.data, m = st.model;
@@ -1940,16 +1832,16 @@ function renderBars(){
     html += '<div class="rt-ylabel">Банк</div><div></div>';
     if (!rows.length) html += '<div></div><div class="rt-empty">' + (yearMode ? 'Нет баллов за ' + esc(m.year) + ' год' : 'Нет баллов за выбранный квартал') + '</div>';
     if (yearMode) rows.forEach(function(r){
-        var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), minW = r.n * SEG_MIN;
+        var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank);
         var segs = qOrder.map(function(qi, qn){
             var p = r.parts[qi];
             if (p == null) return '';
-            return '<div class="ry-seg ry-q' + qn + '" style="flex:' + p + ' 1 0px" title="' + esc(m.qs[qi] + ': ' + fmtPlace(p) + ' место') + '">' + esc(fmtPlace(p)) + '</div>';
+            return '<div class="ry-seg ry-q' + qn + '" style="width:' + (p / r.v * 100) + '%" title="' + esc(m.qs[qi] + ': ' + fmtPlace(p) + ' место') + '">' + esc(fmtPlace(p)) + '</div>';
         }).join('');
         var tipText = place + ' место · ' + r.bank + ': сумма мест ' + fmtPlace(r.v) + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '');
-        html += '<div class="rt-bank">' + esc(r.bank) + '<span class="rt-rank rt-rank-in' + (place.length > 2 ? ' rt-rank-w' : '') + (r.pos <= 5 ? ' rt-rank-top' : '') + '" title="' + esc(place + ' место за год') + '">' + esc(place) + '</span></div>' +
-            '<div class="rt-track">' + grid + '<div class="rt-bar ry-bar' + (r.pos <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%;min-width:' + minW + 'px" title="' + esc(tipText) + '">' + segs + '</div>' +
-            '<span class="ry-sum" style="left:max(' + minW + 'px, ' + w + '%)" title="' + esc(tipText) + '">' + esc(fmtPlace(r.v)) + '</span></div>';
+        html += '<div class="rt-bank">' + esc(r.bank) + '<span class="rt-rank rt-rank-in' + (place.length > 2 ? ' rt-rank-w' : '') + (r.rank <= 5 ? ' rt-rank-top' : '') + '" title="' + esc(place + ' место за год') + '">' + esc(place) + '</span></div>' +
+            '<div class="rt-track">' + grid + '<div class="rt-bar ry-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' + segs + '</div>' +
+            '<span class="ry-sum" style="left:' + w + '%" title="' + esc(tipText) + '">' + esc(fmtPlace(r.v)) + '</span></div>';
     });
     else rows.forEach(function(r){
         var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), wide = place.length > 2;
@@ -1957,7 +1849,7 @@ function renderBars(){
             ? place + ' место · ' + r.bank + ': сумма мест ' + r.v + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '')
             : place + ' место · ' + r.bank + ': ' + fmt(r.v);
         html += '<div class="rt-bank">' + esc(r.bank) + '</div>' +
-            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.pos <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' +
+            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' +
             '<span class="rt-rank' + (wide ? ' rt-rank-w' : '') + '">' + esc(place) + '</span></div>' +
             '<span class="rt-val" style="left:max(' + (wide ? 34 : 24) + 'px, ' + w + '%)">' + (yearMode ? esc(String(r.v)) : fmt(r.v)) + '</span></div>';
     });
