@@ -591,19 +591,18 @@ def _audit_details_json(details):
     return s
 
 
-# Карта проверок: КМ, тип проверки, итоговый документ
+# Карта проверок: КМ, тип проверки, номер итогового документа (свободный текст, без шаблона)
 import re as _re_km
 _KM_RE = _re_km.compile(r'^\d{2}-\d{5}$')
 AUDIT_TYPES = ('АП', 'Другое')
-FINAL_DOC_MAX_BYTES = 50 * 1024 * 1024
-FINAL_DOC_EXTS = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.rtf', '.txt', '.zip', '.7z', '.rar', '.png', '.jpg', '.jpeg'}
+FINAL_DOC_NO_MAX = 100
 
 
 # PATCH task-history: снимок и дифф карточки проверки для хронологии
 _TASK_HIST_FIELDS = ['name', 'status', 'curator', 'lead_department', 'lead_employee', 'task_type',
                      'pocket', 'task_kind', 'icon', 'start_date', 'deadline', 'is_urgent',
                      'load_coef', 'description', 'folder', 'parent_task_id', 'other_subkind',
-                     'periods_json', 'km', 'audit_type', 'final_doc_name']
+                     'periods_json', 'km', 'audit_type', 'final_doc_no']
 
 
 def _task_snapshot(db, task_id):
@@ -1354,11 +1353,13 @@ def create_app():
         for _col, _ddl in (('parent_task_id', "TEXT DEFAULT ''"),
                            ('other_subkind', "TEXT DEFAULT ''"),
                            ('periods_json', "TEXT DEFAULT ''"),
-                           # Карта проверок: КМ (XX-XXXXX), тип (АП/Другое), итоговый документ
+                           # Карта проверок: КМ (XX-XXXXX), тип (АП/Другое), номер итогового документа.
+                           # final_doc_name/final_doc_path — от прежней загрузки файла, больше не используются.
                            ('km', "TEXT DEFAULT ''"),
                            ('audit_type', "TEXT DEFAULT ''"),
                            ('final_doc_name', "TEXT DEFAULT ''"),
-                           ('final_doc_path', "TEXT DEFAULT ''")):
+                           ('final_doc_path', "TEXT DEFAULT ''"),
+                           ('final_doc_no', "TEXT DEFAULT ''")):
             if _col not in cols:
                 db.exec(f"ALTER TABLE tasks ADD COLUMN {_col} {_ddl}")
                 print(f'[INIT] tasks.{_col} добавлено')
@@ -1542,6 +1543,7 @@ def create_app():
         for t in data['tasks']:
             tt = dict(t)
             tt.pop('final_doc_path', None)
+            tt.pop('final_doc_name', None)
             tt['overdue'] = _is_overdue(t, today)
             tt['completion_kind'] = _completion_kind(t)
             tasks.append(tt)
@@ -1922,7 +1924,7 @@ def create_app():
         icon = str(body.get('icon', '')).strip()[:8] or '📋'
         description = str(body.get('description', '')).strip()[:2000]
         # Описание больше не редактируется в карточке: если клиент его не прислал — сохраняем прежнее
-        _old_row = db.query_one('SELECT description, km, audit_type FROM tasks WHERE id=?', (task_id,)) if task_id else None
+        _old_row = db.query_one('SELECT description, km, audit_type, final_doc_no FROM tasks WHERE id=?', (task_id,)) if task_id else None
         if 'description' not in body and _old_row:
             description = str(_old_row.get('description') or '')
         # КМ: формат XX-XXXXX (только цифры); тип: АП | Другое. Не присланы — не трогаем.
@@ -1932,6 +1934,11 @@ def create_app():
         audit_type = str(body.get('audit_type', '') or '').strip() if 'audit_type' in body else str((_old_row or {}).get('audit_type') or '')
         if audit_type and audit_type not in AUDIT_TYPES:
             return jsonify({'success': False, 'error': 'Тип проверки должен быть одним из: ' + ', '.join(AUDIT_TYPES)}), 400
+        # Итоговый документ: только номер, формат не проверяется. Не прислан — не трогаем.
+        if 'final_doc_no' in body:
+            final_doc_no = ' '.join(str(body.get('final_doc_no') or '').split())[:FINAL_DOC_NO_MAX]
+        else:
+            final_doc_no = str((_old_row or {}).get('final_doc_no') or '')
         status = str(body.get('status', 'active')).strip()[:20]
         deadline = str(body.get('deadline', '')).strip()[:20]
         start_date = str(body.get('start_date', '')).strip()[:20]
@@ -2308,10 +2315,11 @@ def create_app():
             print(f'[task_save] subkind/periods failed: {_e}')
         try:
             _is_audit = task_kind != 'other'
-            db.exec('UPDATE tasks SET km=?, audit_type=? WHERE id=?',
-                    (km if _is_audit else '', audit_type if _is_audit else '', task_id))
+            db.exec('UPDATE tasks SET km=?, audit_type=?, final_doc_no=? WHERE id=?',
+                    (km if _is_audit else '', audit_type if _is_audit else '',
+                     final_doc_no if _is_audit else '', task_id))
         except Exception as _e:
-            print(f'[task_save] km/audit_type failed: {_e}')
+            print(f'[task_save] km/audit_type/final_doc_no failed: {_e}')
         # PATCH v1.0.9: если админ вручную вернул задачу из done в другой
         # статус — снимаем метку авто (статус снова считается решением админа).
         try:
@@ -2341,93 +2349,6 @@ def create_app():
                 print(f'[notify] task_created hook failed: {_e}')
         return jsonify({'success': True, 'id': task_id, 'created': created})
 
-
-    # Карта проверок: итоговый документ проверки (один файл на проверку).
-    # Файлы лежат в core/uploads/final_docs/<task_id>/, в БД — имя и относительный путь.
-    _FINAL_DOC_DIR = BASE_DIR / 'uploads' / 'final_docs'
-
-    def _final_doc_abs(rel):
-        rel = str(rel or '').strip()
-        if not rel:
-            return None
-        p = (BASE_DIR / rel).resolve()
-        try:
-            p.relative_to(_FINAL_DOC_DIR.resolve())
-        except ValueError:
-            return None
-        return p
-
-    @app.route('/api/tracker/task/final_doc', methods=['GET'])
-    @login_required
-    def api_task_final_doc_get():
-        from flask import send_file
-        task_id = str(request.args.get('task', '')).strip()
-        row = db.query_one('SELECT final_doc_name, final_doc_path FROM tasks WHERE id=?', (task_id,)) if task_id else None
-        p = _final_doc_abs((row or {}).get('final_doc_path'))
-        if not row or not p or not p.is_file():
-            return jsonify({'success': False, 'error': 'Итоговый документ не найден'}), 404
-        return send_file(str(p), as_attachment=True, download_name=row.get('final_doc_name') or p.name, max_age=0)
-
-    @app.route('/api/tracker/task/final_doc', methods=['POST'])
-    @login_required
-    def api_task_final_doc_upload():
-        u = current_user(db) or {}
-        if u.get('role') != 'admin':
-            return jsonify({'success': False, 'error': 'Загрузка доступна только администратору'}), 403
-        task_id = str(request.form.get('task', '')).strip()
-        row = db.query_one('SELECT id, final_doc_path FROM tasks WHERE id=?', (task_id,)) if task_id else None
-        if not row:
-            return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
-        f = request.files.get('file')
-        if not f or not f.filename:
-            return jsonify({'success': False, 'error': 'Файл не выбран'}), 400
-        orig = Path(str(f.filename).replace('\\', '/')).name.strip()[:200] or 'document'
-        ext = Path(orig).suffix.lower()
-        if ext not in FINAL_DOC_EXTS:
-            return jsonify({'success': False, 'error': 'Недопустимый тип файла: ' + (ext or 'без расширения')}), 400
-        data_ = f.read(FINAL_DOC_MAX_BYTES + 1)
-        if len(data_) > FINAL_DOC_MAX_BYTES:
-            return jsonify({'success': False, 'error': 'Файл больше %d МБ' % (FINAL_DOC_MAX_BYTES // (1024 * 1024))}), 400
-        if not data_:
-            return jsonify({'success': False, 'error': 'Пустой файл'}), 400
-        # имя на диске не зависит от пользовательского ввода
-        safe_dir = _FINAL_DOC_DIR / secrets.token_hex(8)
-        safe_dir.mkdir(parents=True, exist_ok=True)
-        dst = safe_dir / ('final' + ext)
-        dst.write_bytes(data_)
-        rel = dst.relative_to(BASE_DIR).as_posix()
-        _old_p = _final_doc_abs(row.get('final_doc_path'))
-        db.exec('UPDATE tasks SET final_doc_name=?, final_doc_path=? WHERE id=?', (orig, rel, task_id))
-        if _old_p and _old_p.is_file():
-            try:
-                _old_p.unlink()
-                _old_p.parent.rmdir()
-            except Exception as _e:
-                print(f'[final_doc] cleanup old: {_e}')
-        _audit(db, u, 'update', 'task', task_id, {'changes': [{'field': 'final_doc_name', 'from': '', 'to': orig}]})
-        return jsonify({'success': True, 'name': orig})
-
-    @app.route('/api/tracker/task/final_doc/delete', methods=['POST'])
-    @login_required
-    def api_task_final_doc_delete():
-        u = current_user(db) or {}
-        if u.get('role') != 'admin':
-            return jsonify({'success': False, 'error': 'Удаление доступно только администратору'}), 403
-        body = request.get_json() or {}
-        task_id = str(body.get('task', '')).strip()
-        row = db.query_one('SELECT final_doc_name, final_doc_path FROM tasks WHERE id=?', (task_id,)) if task_id else None
-        if not row:
-            return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
-        p = _final_doc_abs(row.get('final_doc_path'))
-        db.exec("UPDATE tasks SET final_doc_name='', final_doc_path='' WHERE id=?", (task_id,))
-        if p and p.is_file():
-            try:
-                p.unlink()
-                p.parent.rmdir()
-            except Exception as _e:
-                print(f'[final_doc] delete: {_e}')
-        _audit(db, u, 'update', 'task', task_id, {'changes': [{'field': 'final_doc_name', 'from': row.get('final_doc_name') or '', 'to': ''}]})
-        return jsonify({'success': True})
 
     @app.route('/api/tracker/task/extend', methods=['POST'])
     @login_required

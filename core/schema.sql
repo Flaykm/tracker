@@ -81,9 +81,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   task_type TEXT DEFAULT '',
   -- Карман: свободный текст, редактируется админом
   pocket TEXT DEFAULT '',
-  -- Карта проверок: КМ (XX-XXXXX), тип ('АП' | 'Другое'), итоговый документ
+  -- Карта проверок: КМ (XX-XXXXX), тип ('АП' | 'Другое'), номер итогового документа (свободный текст)
   km TEXT DEFAULT '',
   audit_type TEXT DEFAULT '',
+  final_doc_no TEXT DEFAULT '',
+  -- устарело: файл итогового документа (загрузка убрана), колонки оставлены для старых БД
   final_doc_name TEXT DEFAULT '',
   final_doc_path TEXT DEFAULT '',
   -- Ответственный (куратор ЦА): 'Куратор1' | 'Куратор2' | 'Куратор3' | 'нет'

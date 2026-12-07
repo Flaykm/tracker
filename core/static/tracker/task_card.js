@@ -1242,7 +1242,7 @@ function _fillTaskModal(task){
     if (prev) prev.textContent = icon;
     _s('task_km', task.km || '');
     _s('task_audit_type', task.audit_type || '');
-    if (window.trkRenderFinalDoc) window.trkRenderFinalDoc(document.getElementById('taskFinalDocBox'), task);
+    _s('task_final_doc_no', task.final_doc_no || '');
     _s('task_folder', task.folder || '');
     _s('task_curator', task.curator || '');
     _s('task_status', task.status || 'planning');

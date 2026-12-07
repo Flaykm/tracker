@@ -245,6 +245,14 @@
             <label class="sum-filter" title="Карман"><span>🗂</span>
                 <select id="tskPocketFilter"><option value="">Карман</option></select>
             </label>
+            <label class="sum-filter" title="Тип проверки"><span>🏷</span>
+                <select id="tskTypeFilter">
+                    <option value="">Тип</option>
+                    <option value="АП">АП</option>
+                    <option value="Другое">Другое</option>
+                    <option value="__none__">— не указан</option>
+                </select>
+            </label>
             <div class="tsk-dir-seg" id="tskDirSeg" role="group" aria-label="Направление" title="Направление проверки">
                 <button type="button" data-v="">Все</button>
                 <button type="button" data-v="розничная">Розничное</button>
@@ -579,7 +587,8 @@
     <input type="hidden" id="task_other_subkind" value="">
     <input type="hidden" id="task_parent_id" value="">
     <div class="tk-other-only tk-other-info" id="taskOtherInfo"></div>
-    <div class="form-row">
+    <div class="form-row task-row-icon-name" id="taskHeadRow">
+        <div class="form-group tk-audit-only"><label for="task_km">🔢 КМ</label><input type="text" id="task_km" maxlength="8" inputmode="numeric" placeholder="12-34567" pattern="\d{2}-\d{5}" autocomplete="off" aria-describedby="taskKmHint"><div class="assignees-hint" id="taskKmHint">Формат XX-XXXXX, только цифры.</div></div>
         <div class="form-group"><label>Завершение</label>
             <select id="task_icon" class="task-quarter-select">
                 <option value="">—</option>
@@ -598,7 +607,6 @@
         </div>
     </div>
     <div class="form-row task-row-2" id="taskDescFolderRow">
-        <div class="form-group tk-audit-only"><label for="task_km">🔢 КМ</label><input type="text" id="task_km" maxlength="8" inputmode="numeric" placeholder="12-34567" pattern="\d{2}-\d{5}" autocomplete="off" aria-describedby="taskKmHint"><div class="assignees-hint" id="taskKmHint">Формат XX-XXXXX, только цифры.</div></div>
         <div class="form-group"><label>📁 Комментарии</label><textarea id="task_folder" rows="4" maxlength="2000" placeholder="Текущий комментарий по статусу. Дата добавится автоматически при сохранении."></textarea><div class="assignees-hint">Новая строка сохраняется с датой: «10.11.2026 — скинуть первый драфт».</div></div>
     </div>
     <div class="form-group" id="taskOrdersGroup">
@@ -654,8 +662,8 @@
         <div class="assignees-hint">Задаётся пользователем, на этапы не делится. Для доп. задачи в проверке добавляется каждому выбранному банку проверки, для остальных — назначенным сотрудникам.</div>
     </div>
     <div class="form-group tk-audit-only" id="taskFinalDocGroup">
-        <label>📎 Итоговый документ</label>
-        <div class="tk-final-doc" id="taskFinalDocBox"></div>
+        <label for="task_final_doc_no">📎 Итоговый документ</label>
+        <input type="text" id="task_final_doc_no" maxlength="100" placeholder="Номер документа" autocomplete="off">
     </div>
     <div class="form-row tk-audit-only">
         <div class="form-group"><label for="task_audit_type">🏷 Тип</label>

@@ -11499,15 +11499,20 @@ body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group{background:color-mi
 body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group>summary{color:color-mix(in srgb,var(--pc) 45%,#fff);background:color-mix(in srgb,var(--pc) 24%,transparent)}
 body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group.p27-no-pocket>summary{color:#cbd5e1}
 
-/* Карта проверок: карман — простой текст, сортируемый «Тип», длительность, итоговый документ */
+/* Карта проверок: карман — простой текст, «Тип», длительность, комментарий, итоговый документ (номер) */
 .kp-table td.kp-pocket-plain { color:#111; font-weight:400; }
 body:not(.trk-theme-light) .kp-table td.kp-pocket-plain { color:var(--trk-text,#e6e6e6); }
-.kp-table th.kp-th-sort { cursor:pointer; user-select:none; white-space:nowrap; }
-.kp-table th.kp-th-sort:hover { text-decoration:underline; }
 .kp-table .kp-type, .kp-table .kp-km, .kp-table .kp-days, .kp-table .kp-lead { white-space:nowrap; }
 .kp-table .kp-days { text-align:right; }
-.kp-table .kp-fdoc { max-width:220px; }
-.kp-doc-link { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
-.tk-final-doc { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-.tk-final-doc .btn { padding:4px 12px; font-size:.82rem; }
+.kp-table .kp-fdoc { max-width:180px; overflow-wrap:anywhere; }
+.kp-table .kp-comment { min-width:150px; max-width:220px; }
+/* длинные заголовки переносятся, чтобы новый столбец «Комментарий» влезал по ширине */
+#tasksFullList .kp-table thead th.kp-th-wrap { white-space:normal; min-width:72px; line-height:1.25; }
+.kp-table .kp-comment-text { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; line-height:1.35; overflow-wrap:anywhere; }
+/* Окно проверки: КМ слева от «Завершение» в первой строке; во второй строке — только «Комментарии» */
+@media (min-width: 901px) {
+    #taskModal .form-row.task-row-icon-name { grid-template-columns: 120px 130px minmax(0, 1fr) auto !important; }
+    #taskModal.tk-kind-other .form-row.task-row-icon-name { grid-template-columns: 130px minmax(0, 1fr) auto !important; }
+}
+#taskModal #taskDescFolderRow.task-row-2 { grid-template-columns: minmax(0, 1fr) !important; }
 .tsum-comments { white-space:normal; line-height:1.4; }

@@ -951,52 +951,11 @@ function trkDaysSinceStart(t) {
 }
 var TRK_AUDIT_TYPES = ['АП', 'Другое'];
 var TRK_KM_RE = /^\d{2}-\d{5}$/;
-function trkFinalDocUrl(t) { return '/api/tracker/task/final_doc?task=' + encodeURIComponent(t.id); }
 /* Маска КМ: только цифры, дефис после второй */
 function trkKmMask(v) {
     var d = String(v || '').replace(/\D/g, '').slice(0, 7);
     return d.length > 2 ? d.slice(0, 2) + '-' + d.slice(2) : d;
 }
-/* Блок «Итоговый документ»: ссылка на скачивание + загрузка/замена/удаление (только админ, только у сохранённой проверки) */
-function trkRenderFinalDoc(box, task) {
-    if (!box) return;
-    var isAdmin = !!(state.currentUser && state.currentUser.role === 'admin');
-    if (!task || !task.id) { box.innerHTML = '<span class="kp-muted">Загрузить документ можно после сохранения проверки</span>'; return; }
-    var h = task.final_doc_name
-        ? '<a class="kp-doc-link" href="' + escapeHtml(trkFinalDocUrl(task)) + '">📎 ' + escapeHtml(task.final_doc_name) + '</a>'
-        : '<span class="kp-muted">не загружен</span>';
-    if (isAdmin) {
-        h += ' <label class="btn btn-secondary tk-final-doc-btn">' + (task.final_doc_name ? '🔄 Заменить' : '⬆️ Загрузить')
-            + '<input type="file" class="tk-final-doc-input" hidden></label>';
-        if (task.final_doc_name) h += ' <button type="button" class="btn btn-secondary tk-final-doc-del" title="Удалить итоговый документ">🗑</button>';
-    }
-    box.innerHTML = h;
-    var inp = box.querySelector('.tk-final-doc-input');
-    if (inp) inp.addEventListener('change', function() {
-        var f = inp.files && inp.files[0]; if (!f) return;
-        var fd = new FormData(); fd.append('task', task.id); fd.append('file', f);
-        apiJson('/api/tracker/task/final_doc', { method: 'POST', body: fd, label: 'Загрузка документа…' }).then(function(d) {
-            if (!d.success) throw new Error(d.error || 'Ошибка');
-            task.final_doc_name = d.name;
-            var st = (state.tasks || []).find(function(x) { return x.id === task.id; }); if (st) st.final_doc_name = d.name;
-            trkRenderFinalDoc(box, task);
-            notify('✅ Итоговый документ загружен', 'success');
-            if (typeof renderTasksFull === 'function') renderTasksFull();
-        }).catch(function(err) { notify('❌ ' + (err.message || 'Ошибка'), 'error'); inp.value = ''; });
-    });
-    var del = box.querySelector('.tk-final-doc-del');
-    if (del) del.addEventListener('click', function() {
-        if (!confirm('Удалить итоговый документ?')) return;
-        apiJson('/api/tracker/task/final_doc/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task: task.id }) }).then(function(d) {
-            if (!d.success) throw new Error(d.error || 'Ошибка');
-            task.final_doc_name = '';
-            var st = (state.tasks || []).find(function(x) { return x.id === task.id; }); if (st) st.final_doc_name = '';
-            trkRenderFinalDoc(box, task);
-            if (typeof renderTasksFull === 'function') renderTasksFull();
-        }).catch(function(err) { notify('❌ ' + (err.message || 'Ошибка'), 'error'); });
-    });
-}
-window.trkRenderFinalDoc = trkRenderFinalDoc;
 document.addEventListener('input', function(e) {
     if (e.target && e.target.id === 'task_km') {
         e.target.value = trkKmMask(e.target.value);
@@ -1009,13 +968,11 @@ function trkMapTableHtml(tasks) {
     var depAbbr = function(id) { var d = depById(id); return d ? trkDepAbbr(d) : (id || ''); };
     var depName = function(id) { var d = depById(id); return d ? d.name : (id || ''); };
     var empName = function(id) { var e = (state.employees || []).find(function(x) { return x.id === id; }); return e ? maskName(e.name) : ''; };
-    var curSort = $('tskSortSelect') ? $('tskSortSelect').value : '';
-    var typeArrow = curSort === 'audit_type_asc' ? ' ↑' : (curSort === 'audit_type_desc' ? ' ↓' : '');
     var extras = {};
     (state.tasks || []).forEach(function(x) { if (x.task_kind === 'other' && x.other_subkind === 'audit_extra' && x.parent_task_id) (extras[x.parent_task_id] = extras[x.parent_task_id] || []).push(x); });
     var canDel = hasPerm('action.task.delete') && !!(state.currentUser && state.currentUser.role === 'admin');
     var h = '<table class="kp-table"><thead><tr>'
-        + '<th>Проверка</th><th>Карман</th><th class="kp-th-sort" data-kp-sort="audit_type" title="Сортировать по типу">Тип' + typeArrow + '</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th>Срок</th><th>Длительность этапа</th><th>Итоговый документ</th>'
+        + '<th>Проверка</th><th>Карман</th><th>Тип</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th>Срок</th><th class="kp-th-wrap">Длительность этапа</th><th>Комментарий</th><th class="kp-th-wrap">Итоговый документ</th>'
         + (canDel ? '<th></th>' : '') + '</tr></thead><tbody>';
     tasks.forEach(function(t) {
         var sv = t.status || 'active';
@@ -1031,9 +988,11 @@ function trkMapTableHtml(tasks) {
         var km = String(t.km || '').trim();
         var atype = String(t.audit_type || '').trim();
         var days = trkDaysSinceStart(t);
-        var fdoc = t.final_doc_name
-            ? '<a class="kp-doc-link" href="' + escapeHtml(trkFinalDocUrl(t)) + '" title="' + escapeHtml(t.final_doc_name) + '">📎 ' + escapeHtml(t.final_doc_name) + '</a>'
-            : '<span class="kp-muted">—</span>';
+        var fdocNo = String(t.final_doc_no || '').trim();
+        var fdoc = fdocNo ? '<span title="' + escapeHtml(fdocNo) + '">' + escapeHtml(fdocNo) + '</span>' : '<span class="kp-muted">—</span>';
+        /* «Комментарий» — то же поле, что «📁 Комментарии» в окне проверки (tasks.folder) */
+        var cmt = String(t.folder || '').trim();
+        var cmtHtml = cmt ? '<div class="kp-comment-text" title="' + escapeHtml(cmt) + '">' + escapeHtml(cmt).replace(/\n/g, '<br>') + '</div>' : '<span class="kp-muted">—</span>';
         var sub = '';
         if (isOther) {
             var par = t.parent_task_id ? (state.tasks || []).find(function(x) { return x.id === t.parent_task_id; }) : null;
@@ -1055,6 +1014,7 @@ function trkMapTableHtml(tasks) {
             + '<td><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(stMap[sv] || sv) + '</span></td>'
             + '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(term || '—') + '</td>'
             + '<td class="kp-days">' + (days === null ? '<span class="kp-muted">—</span>' : days + ' дн.') + '</td>'
+            + '<td class="kp-comment">' + cmtHtml + '</td>'
             + '<td class="kp-fdoc">' + fdoc + '</td>'
             + (canDel ? '<td class="dict-actions"><button class="dict-action-btn danger" data-act="delete" title="Удалить">🗑</button></td>' : '')
             + '</tr>';
@@ -1492,6 +1452,11 @@ function renderTasksFull() {
     if (pocket === '__none__') tasks = tasks.filter(function(t) { return !String(t.pocket || '').trim(); });
     else if (pocket) tasks = tasks.filter(function(t) { return String(t.pocket || '').trim() === pocket; });
 
+    // Фильтр «Тип» (АП / Другое / не указан) — отдельный список рядом с «Банки», «Куратор ЦА», «Карман»
+    var atypeF = $('tskTypeFilter') ? ($('tskTypeFilter').value || '') : '';
+    if (atypeF === '__none__') tasks = tasks.filter(function(t) { return !String(t.audit_type || '').trim(); });
+    else if (atypeF) tasks = tasks.filter(function(t) { return String(t.audit_type || '').trim() === atypeF; });
+
     if (mode === 'planning') tasks = tasks.filter(function(t) { return t.status === 'planning'; });
     else if (mode === 'approved') tasks = tasks.filter(function(t) { return t.status === 'approved'; });
     else if (mode === 'active') tasks = tasks.filter(function(t) { return t.status === 'active'; });
@@ -1557,14 +1522,6 @@ function renderTasksFull() {
         list.style.display = 'block';
         list.innerHTML = _listHtml;
         bindTaskCardActions(list, '.dict-item');
-        /* Сортировка по столбцу «Тип»: клик по заголовку переключает ↑/↓ через общий tskSortSelect */
-        list.querySelectorAll('th[data-kp-sort="audit_type"]').forEach(function(th) {
-            th.addEventListener('click', function() {
-                var sel = $('tskSortSelect'); if (!sel) return;
-                sel.value = sel.value === 'audit_type_asc' ? 'audit_type_desc' : 'audit_type_asc';
-                sel.dispatchEvent(new Event('change'));
-            });
-        });
         try {
             var _sInpL = $('tskSearchInput');
             if (_sInpL && (_sInpL.value || '').trim()) {
@@ -3443,7 +3400,7 @@ function openTaskModal(task, forceKind) {
     g('task_name', task ? task.name : '');
     g('task_km', (task && task.km) || '');
     g('task_audit_type', (task && task.audit_type) || '');
-    trkRenderFinalDoc($('taskFinalDocBox'), task);
+    g('task_final_doc_no', (task && task.final_doc_no) || '');
     g('task_status', (task && task.status) || 'planning');
     g('task_start_date', (task && task.start_date) || '');
     g('task_deadline', (task && task.deadline) || '');
@@ -3621,9 +3578,8 @@ function openTaskSummary(task) {
     }
     dates += '</div>';
     h += '<div class="tsum-section-sep"></div>' + _tsumRow('📅 Сроки', dates);
-    if (isAudit) h += _tsumRow('📎 Итоговый документ', '<div class="tk-final-doc" id="tsumFinalDocBox"></div>');
+    if (isAudit) { var _fdn = String(task.final_doc_no || '').trim(); h += _tsumRow('📎 Итоговый документ', _fdn ? escapeHtml(_fdn) : '<span class="kp-muted">не указан</span>'); }
     $('tsumBody').innerHTML = h;
-    if (isAudit) trkRenderFinalDoc($('tsumFinalDocBox'), task);
     m.classList.add('active');
 }
 window.openTaskSummary = openTaskSummary;
@@ -3646,7 +3602,7 @@ document.addEventListener('keydown', function(e) {
 /* PATCH task-history: хронология проверки (статусы, продления, изменения полей) */
 var _TH_STATUS = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена', archived: 'Завершена' };
 function _thStatus(s) { return (state.taskStatusLabels && state.taskStatusLabels[s]) || _TH_STATUS[s] || s || '—'; }
-var _TH_FIELDS = { name: 'Название', status: 'Статус', curator: 'Куратор ЦА', lead_department: 'Банк-руководитель', lead_employee: 'Руководитель (сотрудник)', task_type: 'Направление', pocket: 'Карман', task_kind: 'Вид задачи', icon: 'Завершение', start_date: 'Дата начала', deadline: 'Дедлайн', is_urgent: 'Срочность', load_coef: 'Коэффициент нагрузки', description: 'Описание', km: 'КМ', audit_type: 'Тип', final_doc_name: 'Итоговый документ', department_ids: 'Банки', assignees: 'Участники' };
+var _TH_FIELDS = { name: 'Название', status: 'Статус', curator: 'Куратор ЦА', lead_department: 'Банк-руководитель', lead_employee: 'Руководитель (сотрудник)', task_type: 'Направление', pocket: 'Карман', task_kind: 'Вид задачи', icon: 'Завершение', start_date: 'Дата начала', deadline: 'Дедлайн', is_urgent: 'Срочность', load_coef: 'Коэффициент нагрузки', description: 'Описание', km: 'КМ', audit_type: 'Тип', final_doc_name: 'Итоговый документ (файл)', final_doc_no: 'Итоговый документ', department_ids: 'Банки', assignees: 'Участники' };
 function _thTs(ts) {
     if (!ts) return '';
     var m = String(ts).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
@@ -3871,6 +3827,7 @@ function saveTask() {
         icon: $('task_icon') ? $('task_icon').value.trim() : '',
         km: _isOther ? '' : _km,
         audit_type: _isOther ? '' : ($('task_audit_type') ? $('task_audit_type').value : ''),
+        final_doc_no: _isOther ? '' : ($('task_final_doc_no') ? $('task_final_doc_no').value.trim() : ''),
         status: status,
         start_date: $('task_start_date') ? $('task_start_date').value.trim() : '',
         deadline: $('task_deadline') ? $('task_deadline').value.trim() : '',
@@ -5186,6 +5143,7 @@ function renderEmpDayModal(d) {
 on('tskDeptFilter', 'change', renderTasksFull);
 on('tskCuratorFilter', 'change', renderTasksFull);
 on('tskPocketFilter', 'change', renderTasksFull);
+on('tskTypeFilter', 'change', renderTasksFull);
 on('tskSortSelect', 'change', renderTasksFull);
 (function() {
     var seg = $('tskDirSeg'); if (!seg) return;
