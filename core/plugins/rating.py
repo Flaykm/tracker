@@ -16,12 +16,9 @@
 администратор. Относительный путь считается от каталога core/.
 Файл перечитывается при изменении mtime/size, а также по кнопке «Обновить»
 (/data?refresh=1, мимо кеша); frontend опрашивает API, пока вкладка открыта. Разметка вкладки — в tracker.html.
-Режим редактирования таблицы проектов (кнопка-карандаш, только admin): POST /cells пишет
-правки прямо в XLSX (openpyxl, атомарная замена файла, копия прежней версии — *.before_edit.xlsx;
-если файл открыт в Excel, ошибка говорит об этом прямо — _write_error),
-после чего клиент перерисовывает оба графика и таблицу из перечитанного файла.
+Таблица проектов только для чтения: правки вносятся в XLSX, трекер их не записывает.
 """
-__version__ = '1.4'
+__version__ = '1.5'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов из XLSX'
 
 import io
@@ -55,10 +52,6 @@ MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в р�
 UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
 PROJECTS_SKIP_COLS = ('номер', 'дата обновления')  # столбцы листа проектов, которые не показываются
 ORDER_COL = '№'                          # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
-EDIT_MAX_CELLS = 500                   # правок за один запрос /cells
-EDIT_MAX_LEN = 32000                   # символов в одной ячейке (лимит Excel — 32767)
-RE_EDIT_NUM = re.compile(r'^[+-]?\d+(?:[.,]\d+)?$')
-RE_EDIT_DATE = re.compile(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$')
 FORCE_MIN_GAP = 2.0                    # кнопка «Обновить»: не чаще одного перечитывания файла за 2 с
 _NS_M = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 _NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
@@ -203,16 +196,12 @@ def _rows_to_projects(rows):
     used, names = [used[k] for k in keep], [names[k] for k in keep]
     date_cols = [_norm(n).startswith('дата') for n in names]
     add_no = _norm(ORDER_COL) not in [_norm(n) for n in names]
-    out, ks = [], []
+    out = []
     for k, r in enumerate(body, 1):  # k — исходный порядковый номер строки на листе
         cells = [_cell(r[j] if j < len(r) else None, dc) for j, dc in zip(used, date_cols)]
         if any(c is not None for c in cells):
             out.append(([k] if add_no else []) + cells)
-            ks.append(k)
-    # для режима редактирования: строка листа = header_row + k, столбец листа — src_cols (с 1; None — не правится)
     return {'columns': ([ORDER_COL] if add_no else []) + names, 'rows': out[:MAX_PROJECT_ROWS],
-            'keys': ks[:MAX_PROJECT_ROWS], 'header_row': hdr_i + 1,
-            'src_cols': ([None] if add_no else []) + [j + 1 for j in used],
             'total': len(out), 'error': ''}
 
 
@@ -428,150 +417,6 @@ def _load(resolved, force=False):
     return data
 
 
-class EditConflict(ValueError):
-    pass
-
-
-_SAVE_LOCK = threading.Lock()
-
-
-def _edit_value(raw, old, date_col):
-    """Текст из редактора -> значение ячейки. Пусто -> None; число -> число (если в ячейке не текст);
-    в столбце «Дата…» «дд.мм.гггг» -> дата; иначе текст как введён (без пробелов по краям)."""
-    t = str('' if raw is None else raw).replace('\r\n', '\n').replace('\r', '\n').strip()
-    if not t:
-        return None
-    if date_col:
-        m = RE_EDIT_DATE.match(t)
-        if m:
-            try:
-                return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-            except ValueError:
-                pass
-    if RE_EDIT_NUM.match(t) and not isinstance(old, str):
-        v = float(t.replace(',', '.'))
-        return int(v) if (v.is_integer() and '.' not in t and ',' not in t) else v
-    return t
-
-
-def _file_busy(ex):
-    """Файл занят другой программой: Windows не даёт перезаписать файл, открытый в Excel
-    (PermissionError / WinError 5, 32, 33)."""
-    return isinstance(ex, PermissionError) or getattr(ex, 'winerror', None) in (5, 32, 33)
-
-
-def _excel_owner_file(path):
-    """Пока книга открыта, Excel держит рядом служебный файл «~$имя» (у длинных имён первые
-    два символа заменяются на «~$»)."""
-    for name in ('~$' + path.name, '~$' + path.name[2:]):
-        try:
-            if path.with_name(name).exists():
-                return True
-        except OSError:
-            pass
-    return False
-
-
-def _write_error(stage, ex, resolved, backup):
-    """Текст ошибки записи для UI: если файл открыт в Excel, так и пишем."""
-    if stage == 'replace' and _file_busy(ex) and not _excel_owner_file(resolved) and not os.access(str(resolved), os.W_OK):
-        return 'Файл «%s» доступен только для чтения, правки не сохранены' % resolved.name
-    if stage == 'replace' and (_file_busy(ex) or _excel_owner_file(resolved)):
-        return ('Файл «%s» открыт в Excel или другой программе, поэтому записать правки нельзя. '
-                'Закройте файл и нажмите «Сохранить» ещё раз, правки не потеряны' % resolved.name)
-    if stage == 'backup' and _file_busy(ex):
-        return ('Резервная копия «%s» открыта в Excel или другой программе. '
-                'Закройте её и нажмите «Сохранить» ещё раз, правки не потеряны' % backup.name)
-    if _file_busy(ex):
-        return 'Нет прав на запись в папку «%s», правки не сохранены' % resolved.parent
-    return 'Не удалось записать файл таблицы: %s' % (ex.strerror or ex)
-
-
-def _save_cells(resolved, version, edits):
-    """Пишет правки в лист проектов XLSX. edits: [{'k', 'j', 'name', 'value'}] —
-    k = порядковый номер строки, j = индекс столбца в ответе /data, name — его заголовок.
-    Возвращает число изменённых ячеек. ValueError — понятная причина для UI."""
-    import openpyxl
-    from openpyxl.cell.cell import MergedCell
-    if resolved.suffix.lower() not in ALLOWED_EXT:
-        raise ValueError('Нужен файл .xlsx')
-    with _SAVE_LOCK:
-        try:
-            st = resolved.stat()
-            raw = resolved.read_bytes()
-        except OSError:
-            raise ValueError('Не удалось прочитать файл таблицы')
-        if version != '%d-%d' % (st.st_mtime_ns, st.st_size):
-            raise EditConflict('Файл таблицы изменился после загрузки. Данные обновлены — повторите правку')
-        keep_vba = resolved.suffix.lower() == '.xlsm'
-        wb = openpyxl.load_workbook(io.BytesIO(raw), keep_vba=keep_vba)
-        for w in wb.worksheets:  # openpyxl не пересчитывает формулы: после сохранения их значения пропадут
-            for row in w.iter_rows():
-                for c in row:
-                    if c.data_type == 'f':
-                        raise ValueError('В книге есть формулы (лист «%s», %s). После сохранения из трекера '
-                                         'их значения пропадут до пересчёта в Excel, поэтому править такую книгу '
-                                         'нужно в Excel' % (w.title, c.coordinate))
-        ws = next((wb[sn] for sn in wb.sheetnames if _norm(sn) == _norm(PROJECTS_SHEET)), None)
-        if ws is None:
-            raise ValueError('В файле нет листа «' + PROJECTS_SHEET + '»')
-        info = _rows_to_projects(list(ws.iter_rows(min_row=1, values_only=True)))
-        cols, src, hdr = info['columns'], info['src_cols'], info['header_row']
-        body_len = ws.max_row - hdr
-        changed = 0
-        for e in edits:
-            try:
-                k, j = int(e.get('k')), int(e.get('j'))
-            except (TypeError, ValueError, AttributeError):
-                raise ValueError('Некорректная правка')
-            if not (0 <= j < len(cols)) or cols[j] != e.get('name'):
-                raise EditConflict('Столбцы на листе изменились. Данные обновлены — повторите правку')
-            if src[j] is None:
-                raise ValueError('Столбец «' + cols[j] + '» не редактируется')
-            if not (1 <= k <= body_len):
-                raise EditConflict('Строки на листе изменились. Данные обновлены — повторите правку')
-            val = e.get('value')
-            if val is not None and not isinstance(val, (str, int, float)):
-                raise ValueError('Некорректное значение')
-            if isinstance(val, str) and len(val) > EDIT_MAX_LEN:
-                raise ValueError('Текст в ячейке длиннее %d символов' % EDIT_MAX_LEN)
-            cell = ws.cell(row=hdr + k, column=src[j])
-            if isinstance(cell, MergedCell):
-                raise ValueError('Ячейка %s входит в объединённую область' % cell.coordinate)
-            new = _edit_value(val, cell.value, _norm(cols[j]).startswith('дата'))
-            if new == cell.value:
-                continue
-            cell.value = new
-            if isinstance(new, datetime):
-                cell.number_format = 'DD.MM.YYYY'
-            changed += 1
-        if not changed:
-            return 0
-        buf = io.BytesIO()
-        wb.save(buf)
-        new_raw = buf.getvalue()
-        _parse(new_raw)  # книга после правки должна читаться так же, как исходная
-        backup = resolved.with_name(resolved.stem + '.before_edit' + resolved.suffix)
-        tmp = resolved.with_name('.rating_' + secrets.token_hex(6) + '.tmp')
-        stage = 'backup'
-        try:
-            backup.write_bytes(raw)
-            stage = 'tmp'
-            tmp.write_bytes(new_raw)
-            stage = 'replace'
-            os.replace(str(tmp), str(resolved))
-        except OSError as ex:
-            print('[rating] save cells (%s): %s' % (stage, ex))
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-            raise ValueError(_write_error(stage, ex, resolved, backup))
-        with _LOCK:
-            _CACHE['key'] = None
-        return changed
-
-
 def register(app, db, hooks):
     print('[rating] v' + __version__ + ' · ' + __description__)
 
@@ -621,39 +466,6 @@ def register(app, db, hooks):
         except Exception:
             out.update(quarters=[], rows=[], version='', file_error='Ошибка чтения таблицы')
         return jsonify(out)
-
-    @app.route('/api/plugins/rating/cells', methods=['POST'])
-    def _rating_cells():
-        u = _user()
-        if not u:
-            return jsonify({'success': False, 'error': 'auth'}), 401
-        if u.get('role') != 'admin':
-            return jsonify({'success': False, 'error': 'Править таблицу может только администратор'}), 403
-        body = request.get_json(silent=True) or {}
-        edits, version = body.get('edits'), str(body.get('version') or '')
-        if not isinstance(edits, list) or not edits or not all(isinstance(e, dict) for e in edits):
-            return jsonify({'success': False, 'error': 'Нет правок'}), 400
-        if len(edits) > EDIT_MAX_CELLS:
-            return jsonify({'success': False, 'error': 'Слишком много правок за раз (больше %d)' % EDIT_MAX_CELLS}), 400
-        path_str = _path_setting()
-        try:
-            resolved = _resolve(path_str)
-            changed = _save_cells(resolved, version, edits)
-            data = _load(resolved)
-        except EditConflict as e:
-            return jsonify({'success': False, 'error': str(e), 'conflict': True}), 409
-        except ValueError as e:
-            return jsonify({'success': False, 'error': str(e)}), 400
-        except Exception as e:
-            print('[rating] cells: %s: %s' % (type(e).__name__, e))
-            return jsonify({'success': False, 'error': 'Не удалось сохранить правки'}), 500
-        if changed:
-            _audit(u, 'update', 'rating_cells', {'path': path_str, 'cells': changed,
-                                                  'edits': [{'k': e.get('k'), 'col': e.get('name')} for e in edits[:50]]})
-        return jsonify({'success': True, 'saved': changed, 'can_edit_path': True, 'path': path_str,
-                        'resolved_path': str(resolved), 'quarters': data['quarters'], 'rows': data['rows'],
-                        'load': data.get('load'), 'projects': data.get('projects'),
-                        'version': data['version'], 'updated_at': data['updated_at']})
 
     @app.route('/api/plugins/rating/path', methods=['POST'])
     def _rating_path():
@@ -832,12 +644,6 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rp-table th.rp-w0 .rp-hbtn{white-space:normal;line-height:1.15;word-break:normal}',
       '#panel-rating .rp-znum{display:inline-flex;align-items:center;gap:2px;color:var(--trk-text)}',
       '#panel-rating .rp-znum input{width:52px;height:28px;padding:0 6px;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg,transparent);color:var(--trk-text);font:inherit;font-size:12px;text-align:right}',
-      '#panel-rating #rpEdit.on{background:#b5eb7b;color:#1b1b1b;border-color:#b5eb7b}',
-      '#panel-rating .rp-editing .rp-table td.rp-editable{cursor:text;box-shadow:inset 0 0 0 1px var(--trk-card-border)}',
-      '#panel-rating .rp-editing .rp-table td.rp-editable:hover{box-shadow:inset 0 0 0 1px #2e9e4f}',
-      '#panel-rating .rp-table td.rp-dirty{background:rgba(245,215,110,.22)}',
-      '#panel-rating .rp-table td.rp-editing-cell{padding:2px}',
-      '#panel-rating .rp-ed{display:block;width:100%;min-width:6em;box-sizing:border-box;resize:vertical;font:inherit;color:var(--trk-text);background:var(--trk-input-bg,var(--trk-card-bg));border:1px solid #2e9e4f;border-radius:6px;padding:4px 6px}',
       '#panel-rating .rt-rank{position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.32);color:#fff;font-size:12px;font-weight:700}',
       '#panel-rating .rt-val{position:absolute;top:50%;transform:translateY(-50%);font-size:12px;color:var(--trk-text);white-space:nowrap;padding-left:6px}',
       '#panel-rating .rt-axis{position:relative;height:20px;border-top:1px solid var(--trk-meta)}',
@@ -971,7 +777,7 @@ var CUT_LONG = 90;                             // прочие столбцы с
 var ZOOM = { min: 0, max: 100 };               // масштаб, %: 100 — обычный шрифт 13 px, 0 — половина (6,5 px)
 function zoomScale(z){ return 0.5 + z / 200; }
 function dict(){ return Object.create(null); }
-var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], edit: false, pend: dict(), ed: null, saving: false,
+var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [],
     sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, collapsed: false, menu: null, drag: null };
 
 function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
@@ -1089,8 +895,7 @@ function viewRows(){
     return list;
 }
 function colCls(j){ return 'rp-w' + proj.width[j] + (proj.kinds[j] === 'number' ? ' rp-num' : ''); }
-function editable(j){ var sc = proj.src && proj.src.src_cols; return !!(sc && sc[j] != null); }
-function cellText(r, j){ var k = r.i + ':' + j; return k in proj.pend ? proj.pend[k] : r.text[j]; }
+function cellText(r, j){ return r.text[j]; }
 function cellInner(r, j){
     var t = cellText(r, j), lim = proj.cut[j], lw = proj.cutW[j];
     if (!lim && !lw) return esc(t);
@@ -1111,8 +916,7 @@ function cellInner(r, j){
 function projBody(list, vis){
     return list.map(function(r){
         return '<tr data-i="' + r.i + '">' + vis.map(function(j){
-            var dirty = (r.i + ':' + j) in proj.pend;
-            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.edit && editable(j) ? ' rp-editable' : '') + (dirty ? ' rp-dirty' : '') + '">' + cellInner(r, j) + '</td>';
+            return '<td data-c="' + j + '" class="' + colCls(j) + '">' + cellInner(r, j) + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
@@ -1134,37 +938,16 @@ function projMetaHtml(shown){
     var s = esc('Строк: ' + shown + (shown !== total ? ' из ' + total : '') +
         (all > total ? ' (в файле ' + all + ', загружены первые ' + total + ')' : ''));
     if (nf) return s + ' · фильтров: ' + nf + ' · <button type="button" class="rp-link" id="rpResetFilters">Сбросить фильтры</button>';
-    if (proj.edit) return s + esc(' · правка: нажмите на ячейку; Enter — сохранить, Shift+Enter — новая строка, Esc — отменить');
     return s;
 }
 function renderProjTools(){
     var t = byId('ratingProjectsTools');
     if (!t || byId('rpColsBtn')) return;
-    t.innerHTML = '<button type="button" class="rt-tbtn rt-primary" id="rpEditSave" hidden disabled>Сохранить</button>' +
-        '<button type="button" class="rt-ibtn" id="rpEdit" hidden aria-pressed="false" aria-label="Режим редактирования таблицы" title="Режим редактирования: правки сохраняются в файл таблицы">' + ICON_PENCIL + '</button>' +
-        '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
+    t.innerHTML = '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
         '<div class="rp-zoom"><label for="rpZoom">Масштаб</label>' +
         '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="10" value="' + proj.zoom + '">' +
         '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>';
-    syncEditUi();
-}
-function syncEditUi(){
-    var b = byId('rpEdit'), sv = byId('rpEditSave'), d = st.data;
-    if (!b) return;
-    var can = !!(d && d.can_edit_path && proj.src && proj.src.src_cols);
-    if (!can && proj.edit) { proj.edit = false; proj.pend = dict(); proj.ed = null; }
-    b.hidden = !can;
-    b.classList.toggle('on', proj.edit);
-    b.setAttribute('aria-pressed', proj.edit ? 'true' : 'false');
-    b.title = proj.edit ? 'Выйти из режима редактирования' : 'Режим редактирования: правки сохраняются в файл таблицы';
-    var n = Object.keys(proj.pend).length, e = proj.ed;
-    if (e && !((e.i + ':' + e.j) in proj.pend) && e.ta.value.replace(/\r\n?/g, '\n').trim() !== String(proj.rows[e.i].text[e.j]).trim()) n++;  // открытая ячейка уже изменена
-    sv.hidden = !proj.edit;
-    sv.disabled = !n || proj.saving;
-    sv.textContent = proj.saving ? 'Сохранение…' : 'Сохранить' + (n ? ' (' + n + ')' : '');
-    var c = byId('rpCollapse'), card = c && c.closest('.rp-card');
-    if (card) card.classList.toggle('rp-editing', proj.edit);
 }
 function updateColsBadge(){
     var b = byId('rpColsBadge');
@@ -1206,8 +989,7 @@ function renderProjects(){
     else if (!p) msg = '<div class="rt-empty">Нет данных о проектах</div>';
     else if (p.error) msg = '<div class="rt-empty rt-error">' + esc(p.error) + '</div>';
     if (msg) { closePop(false); hideTip(); box.innerHTML = msg; return; }
-    if (p !== proj.src) { proj.src = p; closePop(false); proj.pend = dict(); proj.ed = null; prepProjects(p); }
-    syncEditUi();
+    if (p !== proj.src) { proj.src = p; closePop(false); prepProjects(p); }
     if (!proj.cols.length || !proj.rows.length) {
         box.innerHTML = '<div class="rt-empty">На листе «Данные для расчета QlikSense» нет строк с данными</div>';
         updateColsBadge();
@@ -1227,84 +1009,8 @@ function refreshProjects(){
         '<tr><td class="rp-none" colspan="' + vis.length + '">Нет строк, подходящих под выбранные фильтры</td></tr>';
     var m = byId('ratingProjectsMeta'); if (m) m.innerHTML = projMetaHtml(list.length);
     sc.scrollTop = top; sc.scrollLeft = left;
-    proj.ed = null;
     updateColsBadge();
     applyCollapse();
-    syncEditUi();
-}
-
-/* ---- режим редактирования (кнопка-карандаш, только admin) ----
-   Ячейка -> поле ввода; Enter — сохранить все правки в файл, Shift+Enter — новая строка, Esc — отменить ячейку.
-   Ушёл фокус — правка остаётся несохранённой (ячейка подсвечена), «Сохранить (N)» пишет их все. */
-function toggleEdit(){
-    if (proj.saving) return;
-    if (proj.edit) {
-        commitEditor(false);
-        var n = Object.keys(proj.pend).length;
-        if (n && !confirm('Несохранённых правок: ' + n + '. Выйти без сохранения?')) return;
-        proj.pend = dict();
-    }
-    proj.edit = !proj.edit;
-    closePop(false); hideTip();
-    refreshProjects();
-}
-function openEditor(td){
-    var tr = td.parentNode, i = +tr.getAttribute('data-i'), j = +td.getAttribute('data-c'), r = proj.rows[i];
-    if (!r || !editable(j)) return;
-    if (proj.ed && proj.ed.td === td) return;
-    commitEditor(false);
-    hideTip();
-    var val = cellText(r, j), lines = Math.min(8, Math.max(1, val.split('\n').length, Math.ceil(val.length / 40)));
-    td.classList.add('rp-editing-cell');
-    td.innerHTML = '<textarea class="rp-ed" rows="' + lines + '" aria-label="' + esc(proj.cols[j]) + '" spellcheck="false"></textarea>';
-    var ta = td.querySelector('textarea');
-    ta.value = val;
-    proj.ed = { td: td, i: i, j: j, ta: ta };
-    ta.addEventListener('input', syncEditUi);
-    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
-}
-function commitEditor(cancel){  // поле ввода -> правка в proj.pend (или отмена), ячейка снова текстом
-    var e = proj.ed;
-    if (!e) return;
-    proj.ed = null;
-    var r = proj.rows[e.i], k = e.i + ':' + e.j;
-    if (!cancel) {
-        var v = e.ta.value.replace(/\r\n?/g, '\n');
-        if (v.trim() === String(r.text[e.j]).trim()) delete proj.pend[k]; else proj.pend[k] = v;
-    }
-    if (document.contains(e.td)) {
-        e.td.classList.remove('rp-editing-cell');
-        e.td.classList.toggle('rp-dirty', k in proj.pend);
-        e.td.innerHTML = cellInner(r, e.j);
-    }
-    syncEditUi();
-}
-function saveEdits(){
-    commitEditor(false);
-    var keys = Object.keys(proj.pend);
-    if (!keys.length || proj.saving || !proj.src) return;
-    var srcKeys = proj.src.keys || [];
-    var edits = keys.map(function(k){
-        var p = k.split(':'), i = +p[0], j = +p[1];
-        return { k: srcKeys[i], j: j, name: (proj.src.columns || [])[j], value: proj.pend[k] };
-    });
-    proj.saving = true; syncEditUi();
-    window.trkApiJson('/api/plugins/rating/cells', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: st.version, edits: edits }), label: 'Сохранение таблицы' })
-        .then(function(d){
-            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка сохранения');
-            proj.pend = dict(); proj.saving = false;
-            load(true);  // оба графика и таблица — из перечитанного файла
-            if (window.trkNotify) window.trkNotify(d.saved ? '✅ Сохранено ячеек: ' + d.saved + ', графики обновлены' : 'Изменений нет', 'success');
-        })
-        .catch(function(err){
-            proj.saving = false;
-            var msg = String(err && err.message || err), conflict = /^HTTP 409/.test(msg);
-            msg = msg.replace(/^HTTP \d+ — /, '');
-            if (conflict) { proj.pend = dict(); load(true); }  // файл изменился: правки не применимы
-            syncEditUi();
-            if (window.trkNotify) window.trkNotify('❌ ' + msg, 'error');
-        });
 }
 
 /* ---- всплывающие окна таблицы: меню столбца и выбор колонок ---- */
@@ -1584,12 +1290,6 @@ document.addEventListener('click', function(e){
     if (hb) { openColMenu(hb); return; }
     if (t.closest('#rpColsBtn')) { openColsPop(byId('rpColsBtn')); return; }
     if (m) closePop(false);
-    if (t.closest('#rpEdit')) { toggleEdit(); return; }
-    if (t.closest('#rpEditSave')) { saveEdits(); return; }
-    if (proj.edit) {
-        var etd = t.closest('#ratingProjects td.rp-editable');
-        if (etd) { if (!t.closest('textarea')) openEditor(etd); return; }
-    }
     if (t.closest('#rpResetFilters')) { proj.filters = dict(); refreshProjects(); return; }
     var mb = t.closest('#ratingProjects .rp-more, #ratingProjects .rp-less');
     if (mb) {
@@ -1600,13 +1300,6 @@ document.addEventListener('click', function(e){
         td.innerHTML = cellInner(proj.rows[i], j);
         var nb = td.querySelector('.rp-more, .rp-less'); if (nb) nb.focus({ preventScroll: true });
     }
-});
-document.addEventListener('focusout', function(e){
-    var ed = proj.ed;
-    if (!ed || e.target !== ed.ta) return;
-    var to = e.relatedTarget;
-    if (to && to.id === 'rpEditSave') return;  // «Сохранить» сам заберёт значение
-    setTimeout(function(){ if (proj.ed === ed) commitEditor(false); }, 0);
 });
 document.addEventListener('change', function(e){
     var t = e.target, m = proj.menu;
@@ -1630,11 +1323,6 @@ document.addEventListener('input', function(e){
 document.addEventListener('keydown', function(e){
     var t = e.target;
     if (t && t.id === 'rpZoomNum' && e.key === 'Enter') { e.preventDefault(); setZoom(t.value === '' ? proj.zoom : +t.value); t.blur(); return; }
-    if (proj.ed && t === proj.ed.ta) {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); saveEdits(); return; }
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var td = proj.ed.td; commitEditor(true); td.focus && td.focus(); return; }
-        return;
-    }
     if (e.key !== 'Escape') return;
     if (proj.menu) { e.preventDefault(); e.stopPropagation(); closePop(true); return; }
     if (tip.el && !tip.el.hidden) hideTip();
@@ -1952,7 +1640,6 @@ function renderLoad(){
     box.innerHTML = html;
 }
 
-var ICON_PENCIL = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
 var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';
 var ICON_REFRESH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 function renderMeta(){
@@ -1975,7 +1662,6 @@ function applyData(d, force){
     st.data = d; st.version = d.version || '';
     if (changed) { renderChart(); renderLoad(); renderProjects(); }
     renderMeta();
-    syncEditUi();
 }
 function load(force){
     if (st.busy) { if (force) st.again = true; return; }
