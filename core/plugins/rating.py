@@ -8,16 +8,20 @@
 проекты = «Нагрузка в качестве руководителя» + «Нагрузка в качестве участников».
 Повторная строка того же ТБ не суммируется: берётся первая. Лист необязателен —
 без него рейтинг работает, а второй график показывает причину.
+«Таблица текущих проектов» — лист «Данные для расчета QlikSense» целиком:
+первая непустая строка — заголовки, все столбцы и строки переносятся как есть
+(даты -> «дд.мм.гггг»). Лист тоже необязателен.
 Путь к файлу хранится в settings (ключ rating.xlsx_path), меняет его только
 администратор. Относительный путь считается от каталога core/.
 Файл перечитывается при изменении mtime/size; frontend опрашивает API,
 пока вкладка открыта. Разметка вкладки — в tracker.html.
 """
-__version__ = '1.1'
-__description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам и количество текущих проектов из XLSX'
+__version__ = '1.2'
+__description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов из XLSX'
 
 import io
 import json
+import math
 import os
 import posixpath
 import re
@@ -25,13 +29,16 @@ import secrets
 import threading
 import zipfile
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, date, time as dtime, timedelta
 from pathlib import Path
 
 from flask import request, jsonify
 
 SHEET_NAME = 'Рейтинг QlikSense'
 LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
+PROJECTS_SHEET = 'Данные для расчета QlikSense'
+MAX_PROJECT_ROWS = 5000                # защита от огромного листа: лишние строки не отдаются
+MAX_PROJECT_COLS = 100
 SETTING_KEY = 'rating.xlsx_path'
 DEFAULT_PATH = '../../tables/banks_by_season.xlsx'
 CORE_DIR = Path(__file__).resolve().parent.parent
@@ -119,13 +126,84 @@ def _rows_to_load(rows):
     return {'rows': out, 'duplicates': dups, 'error': ''}
 
 
+def _col_letter(j):
+    s = ''
+    j += 1
+    while j:
+        j, r = divmod(j - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def _cell(v, date_col):
+    """Значение ячейки -> JSON: число, строка или None. Даты — «дд.мм.гггг»."""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return 'ИСТИНА' if v else 'ЛОЖЬ'
+    if isinstance(v, datetime):
+        if (v.hour, v.minute, v.second) == (0, 0, 0):
+            return v.strftime('%d.%m.%Y')
+        return v.strftime('%d.%m.%Y %H:%M')
+    if isinstance(v, date):
+        return v.strftime('%d.%m.%Y')
+    if isinstance(v, dtime):
+        return v.strftime('%H:%M')
+    if isinstance(v, (int, float)):
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
+        # резервный разбор не читает стили: дата приходит серийным числом Excel
+        if date_col and isinstance(v, float) and 20000 < v < 80000:
+            d = datetime(1899, 12, 30) + timedelta(days=v)
+            return _cell(d.replace(microsecond=0), False)
+        if float(v).is_integer():
+            return int(v)
+        return round(float(v), 6)
+    s = str(v).replace('\r\n', '\n').replace('\r', '\n').strip()
+    return s or None
+
+
+def _filled(v):
+    return v is not None and str(v).strip() != ''
+
+
+def _rows_to_projects(rows):
+    """Лист «Данные для расчета QlikSense» -> {'columns', 'rows', 'total', 'error'}.
+    Первая непустая строка — заголовки. Столбец попадает в таблицу, если у него
+    есть заголовок или хотя бы одно значение; полностью пустые строки пропускаются."""
+    rows = [tuple(r or ()) for r in rows]
+    hdr_i = next((i for i, r in enumerate(rows) if any(_filled(v) for v in r)), None)
+    if hdr_i is None:
+        raise ValueError('Лист «' + PROJECTS_SHEET + '» пустой')
+    header, body = rows[hdr_i], rows[hdr_i + 1:]
+    width = max([len(header)] + [len(r) for r in body])
+    used = [j for j in range(width)
+            if (j < len(header) and _filled(header[j])) or any(j < len(r) and _filled(r[j]) for r in body)]
+    used = used[:MAX_PROJECT_COLS]
+    names = []
+    for j in used:
+        h = header[j] if j < len(header) else None
+        names.append(re.sub(r'\s+', ' ', str(h)).strip() if _filled(h) else 'Столбец ' + _col_letter(j))
+    date_cols = [_norm(n).startswith('дата') for n in names]
+    out = []
+    for r in body:
+        cells = [_cell(r[j] if j < len(r) else None, dc) for j, dc in zip(used, date_cols)]
+        if any(c is not None for c in cells):
+            out.append(cells)
+    return {'columns': names, 'rows': out[:MAX_PROJECT_ROWS], 'total': len(out), 'error': ''}
+
+
 def _build(sheet_rows):
-    """sheet_rows(name) -> строки листа. Рейтинг обязателен, лист загрузки — нет."""
+    """sheet_rows(name) -> строки листа. Рейтинг обязателен, листы загрузки и проектов — нет."""
     data = _rows_to_data(sheet_rows(SHEET_NAME))
     try:
         data['load'] = _rows_to_load(sheet_rows(LOAD_SHEET))
     except ValueError as e:
         data['load'] = {'rows': [], 'duplicates': [], 'error': str(e)}
+    try:
+        data['projects'] = _rows_to_projects(sheet_rows(PROJECTS_SHEET))
+    except ValueError as e:
+        data['projects'] = {'columns': [], 'rows': [], 'total': 0, 'error': str(e)}
     return data
 
 
@@ -359,7 +437,12 @@ def register(app, db, hooks):
                 out['resolved_path'] = ''
         try:
             data = _load(_resolve(path_str))
+            if request.args.get('v') and request.args.get('v') == data['version']:
+                # у клиента уже эта версия файла: таблицу проектов (сотни КБ) не пересылаем
+                out.update(unchanged=True, version=data['version'], updated_at=data['updated_at'])
+                return jsonify(out)
             out.update(quarters=data['quarters'], rows=data['rows'], load=data.get('load'),
+                       projects=data.get('projects'),
                        version=data['version'], updated_at=data['updated_at'])
         except ValueError as e:
             out.update(quarters=[], rows=[], version='', file_error=str(e))
@@ -538,6 +621,195 @@ function niceStep(max){
     return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
 }
 
+/* ---- «Таблица текущих проектов»: лист «Данные для расчета QlikSense», сортировка по любому столбцу ---- */
+(function injectProjectsCss(){
+    if (byId('trkRatingProjCss')) return;
+    var s = document.createElement('style');
+    s.id = 'trkRatingProjCss';
+    s.textContent = [
+      '#panel-rating .rp-card{margin-top:16px;min-width:0}',
+      '#panel-rating .rp-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap;margin-bottom:8px}',
+      '#panel-rating .rp-head .rt-card-title{margin-bottom:0}',
+      '#panel-rating .rp-scroll{overflow:auto;max-height:72vh;border:1px solid var(--trk-card-border);border-radius:10px;-webkit-overflow-scrolling:touch}',
+      '#panel-rating .rp-table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:13px;color:var(--trk-text)}',
+      '#panel-rating .rp-table th,#panel-rating .rp-table td{border-bottom:1px solid var(--trk-card-border);border-right:1px solid var(--trk-card-border);padding:6px 8px;vertical-align:top;text-align:left}',
+      '#panel-rating .rp-table th:last-child,#panel-rating .rp-table td:last-child{border-right:0}',
+      '#panel-rating .rp-table tbody tr:last-child td{border-bottom:0}',
+      '#panel-rating .rp-table thead th{position:sticky;top:0;z-index:1;background:var(--trk-card-bg);padding:0;vertical-align:bottom;box-shadow:inset 0 -1px 0 var(--trk-card-border)}',
+      '#panel-rating .rp-sort{display:flex;align-items:flex-end;gap:4px;width:100%;min-height:100%;background:none;border:0;padding:8px;font:inherit;font-weight:700;color:var(--trk-text);text-align:left;cursor:pointer;line-height:1.25}',
+      '#panel-rating .rp-sort:hover{background:var(--trk-hover-row)}',
+      '#panel-rating .rp-sort:focus-visible{outline:2px solid var(--trk-accent);outline-offset:-2px}',
+      '#panel-rating .rp-ind{flex:none;font-size:10px;color:var(--trk-meta);opacity:.55;margin-left:auto}',
+      '#panel-rating th[aria-sort="ascending"] .rp-ind,#panel-rating th[aria-sort="descending"] .rp-ind{color:var(--trk-accent);opacity:1}',
+      '#panel-rating .rp-table td{white-space:pre-wrap;overflow-wrap:anywhere}',
+      '#panel-rating .rp-table .rp-num{text-align:center;white-space:nowrap}',
+      '#panel-rating .rp-table th.rp-num .rp-sort{justify-content:center}',
+      '#panel-rating .rp-table .rp-w1{min-width:44px}',
+      '#panel-rating .rp-table .rp-w2{min-width:110px;max-width:180px}',
+      '#panel-rating .rp-table .rp-w3{min-width:300px;max-width:440px}',
+      '#panel-rating .rp-table tbody tr:hover td{background:var(--trk-hover-row)}',
+      '#panel-rating .rp-table tr.rp-has-clip{cursor:pointer}',
+      '#panel-rating .rp-clip{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}',
+      '#panel-rating tr.rp-open .rp-clip{display:block;-webkit-line-clamp:unset;overflow:visible}',
+      '#panel-rating tr.rp-has-clip:focus-visible{outline:2px solid var(--trk-accent);outline-offset:-2px}'
+    ].join('\n');
+    document.head.appendChild(s);
+})();
+
+var SEASONS = { 'зима': 0, 'весна': 1, 'лето': 2, 'осень': 3 };
+var RE_DATE = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/;
+var RE_SEASON = /^(зима|весна|лето|осень)\s+(\d{4})$/i;
+var proj = { src: null, cols: [], kinds: [], width: [], rows: [], sort: { col: -1, dir: 0 }, open: {} };
+
+function cellKind(v){
+    if (v == null || v === '') return '';
+    if (typeof v === 'number') return 'number';
+    var s = String(v).trim();
+    if (RE_DATE.test(s)) return 'date';
+    if (RE_SEASON.test(s)) return 'season';
+    return 'text';
+}
+function cellKey(v, kind){  // ключ для «своего» типа столбца, иначе null
+    if (kind === 'number') return typeof v === 'number' ? v : null;
+    var s = String(v).trim(), m;
+    if (kind === 'date' && (m = s.match(RE_DATE))) return ((+m[3] * 100 + +m[2]) * 100 + +m[1]) * 10000 + (+m[4] || 0) * 100 + (+m[5] || 0);
+    if (kind === 'season' && (m = s.match(RE_SEASON))) return +m[2] * 4 + SEASONS[m[1].toLowerCase()];
+    return null;
+}
+function prepProjects(p){
+    var cols = p.columns || [], rows = p.rows || [];
+    proj.cols = cols;
+    proj.kinds = cols.map(function(_, j){
+        var cnt = { number: 0, date: 0, season: 0, text: 0 }, n = 0, maxLen = 0;
+        rows.forEach(function(r){
+            var k = cellKind(r[j]);
+            if (!k) return;
+            cnt[k]++; n++;
+            maxLen = Math.max(maxLen, String(r[j]).length);
+        });
+        var best = ['number', 'date', 'season'].sort(function(a, b){ return cnt[b] - cnt[a]; })[0];
+        proj.width[j] = maxLen > 120 ? 3 : (maxLen > 8 || String(cols[j]).length > 12) ? 2 : 1;
+        return (n && cnt[best] * 2 >= n) ? best : 'text';
+    });
+    proj.rows = rows.map(function(r, i){
+        return { i: i, cells: r, keys: r.map(function(v, j){
+            if (v == null || v === '') return [2, 0, ''];
+            var k = cellKey(v, proj.kinds[j]);
+            return k == null ? [1, 0, String(v)] : [0, k, ''];
+        }) };
+    });
+    proj.open = {};
+}
+function sortedRows(){
+    var c = proj.sort.col, dir = proj.sort.dir;
+    var list = proj.rows.slice();
+    if (c < 0 || !dir) return list;
+    list.sort(function(a, b){
+        var x = a.keys[c], y = b.keys[c];
+        if (x[0] !== y[0]) return x[0] - y[0];  // пустые ячейки всегда внизу
+        var r = x[0] === 0 ? x[1] - y[1] : x[0] === 1 ? x[2].localeCompare(y[2], 'ru', { numeric: true, sensitivity: 'base' }) : 0;
+        return (r * dir) || (a.i - b.i);
+    });
+    return list;
+}
+function fmtCell(v){
+    if (v == null) return '';
+    if (typeof v === 'number') return Number.isInteger(v) ? String(v) : v.toLocaleString('ru-RU', { maximumFractionDigits: 6 });
+    return String(v);
+}
+function projBody(){
+    return sortedRows().map(function(r){
+        var clip = false;
+        var tds = r.cells.map(function(v, j){
+            var cls = 'rp-w' + proj.width[j] + (proj.kinds[j] === 'number' ? ' rp-num' : '');
+            var t = fmtCell(v);
+            if (proj.width[j] === 3 && (t.length > 160 || t.split('\n').length > 4)) { clip = true; return '<td class="' + cls + '"><div class="rp-clip">' + esc(t) + '</div></td>'; }
+            return '<td class="' + cls + '">' + esc(t) + '</td>';
+        }).join('');
+        var cls = (clip ? 'rp-has-clip' : '') + (clip && proj.open[r.i] ? ' rp-open' : '');
+        return '<tr data-i="' + r.i + '"' + (cls ? ' class="' + cls.trim() + '"' : '') +
+            (clip ? ' tabindex="0" aria-expanded="' + (proj.open[r.i] ? 'true' : 'false') + '" title="Нажмите, чтобы ' + (proj.open[r.i] ? 'свернуть' : 'раскрыть') + ' текст"' : '') + '>' + tds + '</tr>';
+    }).join('');
+}
+function projHead(){
+    return '<tr>' + proj.cols.map(function(name, j){
+        var on = proj.sort.col === j && proj.sort.dir;
+        var aria = on ? (proj.sort.dir > 0 ? 'ascending' : 'descending') : 'none';
+        var ind = on ? (proj.sort.dir > 0 ? '▲' : '▼') : '⇅';
+        return '<th class="rp-w' + proj.width[j] + (proj.kinds[j] === 'number' ? ' rp-num' : '') + '" aria-sort="' + aria + '">' +
+            '<button type="button" class="rp-sort" data-col="' + j + '" title="Сортировать: ' + esc(name) + '">' +
+            '<span>' + esc(name) + '</span><span class="rp-ind" aria-hidden="true">' + ind + '</span></button></th>';
+    }).join('') + '</tr>';
+}
+function renderProjects(){
+    var box = byId('ratingProjects');
+    if (!box) return;
+    var d = st.data;
+    if (!d) { box.innerHTML = '<div class="rt-empty">Загрузка…</div>'; return; }
+    if (d.file_error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(d.file_error) + '</div>'; return; }
+    var p = d.projects;
+    if (!p) { box.innerHTML = '<div class="rt-empty">Нет данных о проектах</div>'; return; }
+    if (p.error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(p.error) + '</div>'; return; }
+    if (p !== proj.src) {
+        var keep = proj.src && proj.src.columns && p.columns && proj.src.columns.join('\u0001') === p.columns.join('\u0001');
+        proj.src = p;
+        if (!keep) proj.sort = { col: -1, dir: 0 };
+        prepProjects(p);
+    }
+    var rows = proj.rows.length, total = p.total || rows;
+    var meta = 'Строк: ' + rows + (total > rows ? ' из ' + total + ' (показаны первые ' + rows + ')' : '') +
+        ' · сортировка — нажмите на заголовок столбца';
+    if (!proj.cols.length || !rows) {
+        box.innerHTML = '<div class="rt-empty">На листе «Данные для расчета QlikSense» нет строк с данными</div>';
+        return;
+    }
+    box.innerHTML = '<div class="rp-head"><div class="rt-meta" id="ratingProjectsMeta">' + esc(meta) + '</div></div>' +
+        '<div class="rp-scroll" id="ratingProjectsScroll"><table class="rp-table"><thead>' + projHead() + '</thead><tbody>' + projBody() + '</tbody></table></div>';
+}
+function refreshProjects(){
+    var sc = byId('ratingProjectsScroll');
+    var top = sc ? sc.scrollTop : 0, left = sc ? sc.scrollLeft : 0;
+    var t = sc && sc.querySelector('table');
+    if (!t) { renderProjects(); return; }
+    t.tHead.innerHTML = projHead();
+    t.tBodies[0].innerHTML = projBody();
+    sc.scrollTop = top; sc.scrollLeft = left;
+}
+function toggleProjRow(tr){
+    var i = +tr.getAttribute('data-i');
+    if (proj.open[i]) delete proj.open[i]; else proj.open[i] = true;
+    tr.classList.toggle('rp-open', !!proj.open[i]);
+    tr.setAttribute('aria-expanded', proj.open[i] ? 'true' : 'false');
+    tr.title = 'Нажмите, чтобы ' + (proj.open[i] ? 'свернуть' : 'раскрыть') + ' текст';
+}
+document.addEventListener('click', function(e){
+    if (!e.target || !e.target.closest) return;
+    var b = e.target.closest('#ratingProjects .rp-sort');
+    if (b) {
+        var c = +b.getAttribute('data-col');
+        // по возрастанию -> по убыванию -> исходный порядок листа
+        if (proj.sort.col !== c) proj.sort = { col: c, dir: 1 };
+        else proj.sort.dir = proj.sort.dir === 1 ? -1 : proj.sort.dir === -1 ? 0 : 1;
+        if (!proj.sort.dir) proj.sort.col = -1;
+        refreshProjects();
+        var nb = document.querySelector('#ratingProjects .rp-sort[data-col="' + c + '"]');
+        if (nb) nb.focus({ preventScroll: true });
+        return;
+    }
+    var tr = e.target.closest('#ratingProjects tr.rp-has-clip');
+    if (tr) {
+        var sel = window.getSelection && window.getSelection();
+        if (sel && String(sel).length) return;  // пользователь выделяет текст — не сворачиваем
+        toggleProjRow(tr);
+    }
+});
+document.addEventListener('keydown', function(e){
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches('#ratingProjects tr.rp-has-clip')) {
+        e.preventDefault();
+        toggleProjRow(e.target);
+    }
+});
+
 function renderChart(){
     var box = byId('ratingChart');
     if (!box) return;
@@ -647,23 +919,33 @@ function renderMeta(){
         inp.value = d.path || '';
     }
     var h = byId('ratingPathHint');
-    if (h) h.textContent = 'Листы «Рейтинг QlikSense» и «Вовлечённость и загрузка ТБ.ПР». Относительный путь считается от папки core. Сейчас читается: ' + (d.resolved_path || '—');
+    if (h) h.textContent = 'Листы «Рейтинг QlikSense», «Вовлечённость и загрузка ТБ.ПР» и «Данные для расчета QlikSense». Относительный путь считается от папки core. Сейчас читается: ' + (d.resolved_path || '—');
 }
 
 function load(force){
     if (st.busy) { if (force) st.again = true; return; }
     st.busy = true;
-    fetch('/api/plugins/rating/data', { credentials: 'same-origin', cache: 'no-store' })
+    var known = (!force && st.data && st.version && !st.data.file_error) ? st.version : '';
+    fetch('/api/plugins/rating/data' + (known ? '?v=' + encodeURIComponent(known) : ''), { credentials: 'same-origin', cache: 'no-store' })
         .then(function(r){ return r.json(); })
         .then(function(d){
             if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
+            if (d.unchanged) {  // файл не менялся: обновляем только служебные поля
+                if (st.data && d.version === st.version) {
+                    ['can_edit_path', 'path', 'resolved_path', 'updated_at'].forEach(function(k){
+                        if (k in d) st.data[k] = d[k]; else delete st.data[k];
+                    });
+                    renderMeta();
+                } else st.again = true;
+                return;
+            }
             var changed = force || !st.data || d.version !== st.version || d.file_error !== st.data.file_error;
             st.data = d; st.version = d.version;
-            if (changed) { renderChart(); renderLoad(); }
+            if (changed) { renderChart(); renderLoad(); renderProjects(); }
             renderMeta();
         })
         .catch(function(e){
-            if (!st.data) { st.data = { file_error: e.message || 'Ошибка загрузки', quarters: [], rows: [] }; renderChart(); renderLoad(); }
+            if (!st.data) { st.data = { file_error: e.message || 'Ошибка загрузки', quarters: [], rows: [] }; renderChart(); renderLoad(); renderProjects(); }
         })
         .then(function(){ st.busy = false; if (st.again) { st.again = false; load(true); } });
 }
@@ -683,7 +965,7 @@ function openUpload(){
         '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
         '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
         '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
-        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР». Размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
+        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР», для таблицы проектов — «Данные для расчета QlikSense». Размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
         '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div></div>';
     p.appendChild(ov);
     var dz = byId('ratingDrop');
