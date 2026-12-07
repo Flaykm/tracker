@@ -81,6 +81,7 @@
             <div class="rt-head">
                 <div class="rt-title">🏆 Рейтинг и загрузка ТБ</div>
                 <div class="rt-meta" id="ratingMeta"></div>
+                <div class="rt-tools" id="ratingTools"></div>
             </div>
             <div class="rt-cols">
                 <div class="rt-card">
@@ -92,10 +93,12 @@
                 </div>
             </div>
             <div class="rt-card rp-card">
-                <div class="rt-card-title">Таблица текущих проектов</div>
+                <div class="rp-top">
+                    <div class="rt-card-title">Таблица текущих проектов</div>
+                    <div class="rp-tools" id="ratingProjectsTools"></div>
+                </div>
                 <div id="ratingProjects"><div class="rt-empty">Загрузка…</div></div>
             </div>
-            <div class="rt-admin" id="ratingAdmin" hidden></div>
         </div>
     </div>
     {% endif %}
