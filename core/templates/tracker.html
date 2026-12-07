@@ -71,7 +71,37 @@
         </div>
         {# PATCH: кнопка «Свод» убрана из верхнего ряда — теперь пункт меню «Статистика» (панель #panel-summary остаётся в DOM). #}
         {% if P.get('tab.stats') %}<button class="tracker-tab{% if AT == 'stats' %} active{% endif %}" data-tab="stats"><span>📈</span><span>Статистика</span></button>{% endif %}
+        {% if 'rating' in (loaded_plugins or []) %}<button class="tracker-tab{% if AT == 'rating' %} active{% endif %}" data-tab="rating" id="ratingTabBtn"><span>🏆</span><span>Рейтинг и загрузка ТБ</span></button>{% endif %}
     </div>
+
+    <!-- ============================== РЕЙТИНГ ============================== -->
+    {% if 'rating' in (loaded_plugins or []) %}
+    <div class="tracker-panel{% if AT == 'rating' %} active{% endif %}" id="panel-rating">
+        <div class="rt-wrap">
+            <div class="rt-head">
+                <div class="rt-title">🏆 Рейтинг и загрузка ТБ</div>
+                <div class="rt-meta" id="ratingMeta"></div>
+                <div class="rt-tools" id="ratingTools"></div>
+            </div>
+            <div class="rt-cols">
+                <div class="rt-card">
+                    <div id="ratingChart"><div class="rt-empty">Загрузка…</div></div>
+                </div>
+                <div class="rt-card">
+                    <div class="rt-card-title">Количество текущих проектов ТБ</div>
+                    <div id="ratingLoadChart"><div class="rt-empty">Загрузка…</div></div>
+                </div>
+            </div>
+            <div class="rt-card rp-card">
+                <div class="rp-top">
+                    <button type="button" class="rp-collapse" id="rpCollapse" aria-expanded="true" aria-controls="ratingProjects" title="Свернуть таблицу"><span class="rp-chev" aria-hidden="true"></span><span class="rt-card-title">Таблица текущих проектов</span><span class="rp-sum" id="rpCollapsedSum" hidden></span></button>
+                    <div class="rp-tools" id="ratingProjectsTools"></div>
+                </div>
+                <div id="ratingProjects"><div class="rt-empty">Загрузка…</div></div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
 
     <!-- ============================== ДАШБОРДЫ ============================== -->
     <div class="tracker-panel{% if AT == 'dashboards' %} active{% endif %}" id="panel-dashboards">
@@ -894,6 +924,6 @@
 {% for _pl in ['updater', 'task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {# «Загрузка сотрудников» (capacity) и «Статистика по командам» (stats_teams) убраны из меню «Статистика»; страницы плагинов остались #}
-{% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets'] %}{% if _pl in LP %}
+{% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets', 'rating'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {% endblock %}
