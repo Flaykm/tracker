@@ -290,6 +290,6 @@ document.addEventListener('click', function(e){
     window.__trkDelLogFeedbackV1013 = true;
     window.__trkQuickAddAssigned = true;
     try {
-        console.log('%c[tracker.js] патч 1.0.1 применён', 'color:#58d68d;font-weight:bold');
+        console.log('%c[tracker.js] патч 1.0.1 применён', 'color:#4cc46f;font-weight:bold');
     } catch (e) {}
 })();

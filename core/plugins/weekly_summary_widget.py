@@ -186,9 +186,9 @@ _CSS = '''
     font-weight: 700;
 }
 .wsw-stat.low .wsw-stat-val { color: #2e86c1; }
-.wsw-stat.ok .wsw-stat-val { color: #2e7d32; }
-.wsw-stat.high .wsw-stat-val { color: #b7950b; }
-.wsw-stat.over .wsw-stat-val { color: #c62828; }
+.wsw-stat.ok .wsw-stat-val { color: #1fa34a; }
+.wsw-stat.high .wsw-stat-val { color: #1c4415; }
+.wsw-stat.over .wsw-stat-val { color: #e53935; }
 .wsw-top {
     display: flex;
     align-items: center;

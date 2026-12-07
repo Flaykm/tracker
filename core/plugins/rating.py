@@ -481,9 +481,9 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-bank{font-weight:600;color:var(--trk-text);text-align:right;white-space:nowrap;font-size:13px}',
       '#panel-rating .rt-track{position:relative;height:24px;border-left:1px solid var(--trk-meta)}',
       '#panel-rating .rt-grid{position:absolute;top:-3px;bottom:-3px;width:0;border-left:1px dashed var(--trk-card-border)}',
-      '#panel-rating .rt-bar{position:relative;height:100%;background:#2e9e4f;border-radius:0 4px 4px 0;min-width:24px}',
-      '#panel-rating .rt-bar.rt-top{outline:2px solid #f5d76e;outline-offset:1px}',
-      '#panel-rating .rt-rank{position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.32);color:#fff;font-size:12px;font-weight:700}',
+      '#panel-rating .rt-bar{position:relative;height:100%;background:var(--ui-lime);border-radius:0 999px 999px 0;min-width:24px}',
+      '#panel-rating .rt-bar.rt-top{outline:2px solid var(--ui-highlight);outline-offset:1px}',
+      '#panel-rating .rt-rank{position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:center;justify-content:center;background:var(--ui-forest);color:var(--ui-lime);font-size:12px;font-weight:700}',
       '#panel-rating .rt-val{position:absolute;top:50%;transform:translateY(-50%);font-size:12px;color:var(--trk-text);white-space:nowrap;padding-left:6px}',
       '#panel-rating .rt-axis{position:relative;height:20px;border-top:1px solid var(--trk-meta)}',
       '#panel-rating .rt-tick{position:absolute;top:2px;transform:translateX(-50%);font-size:11px;color:var(--trk-meta);white-space:nowrap}',
@@ -493,7 +493,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-qrow label{font-size:13px;color:var(--trk-meta)}',
       '#panel-rating .rt-qrow select,#panel-rating .rt-admin input{background:var(--trk-input-bg);color:var(--trk-text);border:1px solid var(--trk-input-border);border-radius:8px;padding:6px 10px;font-size:14px}',
       '#panel-rating .rt-empty{padding:28px;text-align:center;color:var(--trk-meta)}',
-      '#panel-rating .rt-error{color:#ec7063}',
+      '#panel-rating .rt-error{color:var(--ui-err)}',
       '#panel-rating .rt-admin{margin-top:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
       '#panel-rating .rt-admin input{flex:1 1 360px;min-width:0}',
       '#panel-rating .rt-admin-hint{flex-basis:100%;font-size:12px;color:var(--trk-meta);overflow-wrap:anywhere}',
@@ -503,13 +503,13 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-modal-title{font-weight:700;font-size:1.05rem;color:var(--trk-text)}',
       '#panel-rating .rt-modal-x{background:none;border:0;font-size:24px;line-height:1;color:var(--trk-meta);cursor:pointer;padding:0 4px}',
       '#panel-rating .rt-drop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:30px 16px;border:2px dashed var(--trk-input-border);border-radius:12px;cursor:pointer;text-align:center;color:var(--trk-text);transition:border-color .15s,background .15s}',
-      '#panel-rating .rt-drop:focus-visible{outline:2px solid #2e9e4f;outline-offset:2px}',
-      '#panel-rating .rt-drop.over{border-color:#2e9e4f;background:rgba(46,158,79,.1)}',
+      '#panel-rating .rt-drop:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}',
+      '#panel-rating .rt-drop.over{border-color:var(--ui-accent);background:rgba(181,235,123,.16)}',
       '#panel-rating .rt-drop.busy{opacity:.6;pointer-events:none}',
       '#panel-rating .rt-drop-icon{font-size:34px;line-height:1}',
       '#panel-rating .rt-drop-text{font-weight:600}',
       '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
-      '#panel-rating .rt-upload-status.err{color:#ec7063}',
+      '#panel-rating .rt-upload-status.err{color:var(--ui-err)}',
       '#panel-rating .rl-chart{display:grid;grid-template-columns:auto max-content minmax(0,1fr);column-gap:6px}',
       '#panel-rating .rl-ylabel{writing-mode:vertical-rl;transform:rotate(180deg);text-align:center;font-size:12px;color:var(--trk-meta);align-self:end;height:300px}',
       '#panel-rating .rl-yticks{position:relative;min-width:22px;height:300px;margin-top:28px}',
@@ -518,9 +518,9 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rl-hgrid{position:absolute;left:0;right:0;height:0;border-top:1px dashed var(--trk-card-border)}',
       '#panel-rating .rl-col{position:relative;flex:1 1 0;max-width:64px;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end}',
       '#panel-rating .rl-stack{position:relative;display:flex;flex-direction:column-reverse;border-radius:4px 4px 0 0}',
-      '#panel-rating .rl-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;overflow:hidden;white-space:nowrap}',
-      '#panel-rating .rl-seg.lead{background:var(--ui-data-2);color:#0d0d0d}',
-      '#panel-rating .rl-seg.member{background:var(--ui-info);color:#0d0d0d}',
+      '#panel-rating .rl-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;overflow:hidden;white-space:nowrap}',
+      '#panel-rating .rl-seg.lead{background:var(--ui-forest);color:var(--ui-lime)}',
+      '#panel-rating .rl-seg.member{background:var(--ui-lime);color:#141414}',
       '#panel-rating .rl-stack > .rl-seg:last-child{border-radius:4px 4px 0 0}',
       '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;font-size:13px;font-weight:800;color:#0d0d0d;background:var(--ui-accent);border-radius:6px;padding:1px 6px;white-space:nowrap}',
       '#panel-rating .rl-xlabels{grid-column:3;display:flex;justify-content:space-around;gap:6px;padding:4px 6px 0 7px}',
@@ -620,8 +620,8 @@ function renderLoad(){
     html += '</div>';
     html += '<div class="rl-xlabels">' + rows.map(function(r){ return '<span>' + esc(r.bank) + '</span>'; }).join('') + '</div>';
     html += '<div class="rl-xaxis-label">Банк</div>';
-    html += '<div class="rl-legend"><span><i style="background:var(--ui-data-2)"></i>В качестве руководителя</span>' +
-        '<span><i style="background:var(--ui-info)"></i>В качестве участника</span></div>';
+    html += '<div class="rl-legend"><span><i style="background:var(--ui-forest)"></i>В качестве руководителя</span>' +
+        '<span><i style="background:var(--ui-lime)"></i>В качестве участника</span></div>';
     html += '</div>';
     box.innerHTML = html;
 }

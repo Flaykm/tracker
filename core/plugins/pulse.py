@@ -50,7 +50,7 @@ body {
     margin: 0; padding: 16px; font-size: 14px;
     background: var(--pg-bg, #0f0f0f);
     background-attachment: fixed;
-    color: var(--pg-text, #e8e8e8);
+    color: var(--pg-text, #ededed);
     min-height: 100vh;
 }
 .w { max-width: 1800px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
@@ -59,20 +59,20 @@ body {
     display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
     padding: 14px 18px;
     background: var(--pg-card-bg, #1a1a1a);
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, rgba(181,235,123,0.22));
     border-radius: 14px;
 }
-.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, #f5d76e); }
+.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, #b5eb7b); }
 .back {
     color: var(--pg-desc, #c8c8c8); text-decoration: none;
-    padding: 6px 14px; border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    padding: 6px 14px; border: 1px solid var(--pg-card-border, rgba(181,235,123,0.22));
     border-radius: 20px; font-size: 0.85rem;
 }
 .back:hover { background: var(--pg-accent-bg); color: var(--pg-accent); }
 .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .presets button {
     padding: 6px 14px; border-radius: 8px; background: transparent;
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, rgba(181,235,123,0.22));
     color: var(--pg-desc, #c8c8c8);
     font-size: 0.82rem; font-weight: 700; cursor: pointer; font-family: inherit;
 }
@@ -80,52 +80,52 @@ body {
 .presets button.active { background: var(--pg-accent-bg); border-color: var(--pg-accent); color: var(--pg-accent); }
 .period {
     padding: 6px 8px; border-radius: 8px;
-    border: 1px solid var(--pg-input-border, rgba(245,215,110,0.26));
-    background: var(--pg-input-bg, #232323);
-    color: var(--pg-text, #e8e8e8);
+    border: 1px solid var(--pg-input-border, rgba(181,235,123,0.26));
+    background: var(--pg-input-bg, #232723);
+    color: var(--pg-text, #ededed);
     font-family: inherit; font-size: 0.8rem;
 }
 .period-btn {
     padding: 6px 12px; border-radius: 8px;
-    border: 1px solid var(--pg-input-border, rgba(245,215,110,0.26));
-    background: var(--pg-input-bg, #232323);
-    color: var(--pg-text, #e8e8e8);
+    border: 1px solid var(--pg-input-border, rgba(181,235,123,0.26));
+    background: var(--pg-input-bg, #232723);
+    color: var(--pg-text, #ededed);
     font-family: inherit; font-size: 0.85rem; cursor: pointer;
 }
 .period-btn:hover { color: var(--pg-accent); border-color: var(--pg-accent); }
 .range-info {
     display: flex; align-items: center; gap: 6px;
     padding: 6px 12px; border-radius: 20px;
-    background: var(--pg-inner-bg, #232323);
-    border: 1px solid var(--pg-card-border-soft, rgba(245,215,110,0.14));
+    background: var(--pg-inner-bg, #232723);
+    border: 1px solid var(--pg-card-border-soft, rgba(181,235,123,0.14));
     font-size: 0.75rem; color: var(--pg-desc, #c8c8c8);
 }
-.range-info b { color: var(--pg-accent, #f5d76e); }
+.range-info b { color: var(--pg-accent, #b5eb7b); }
 
 /* KPI */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .kpi {
     padding: 14px 16px; background: var(--pg-card-bg, #1a1a1a);
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, rgba(181,235,123,0.22));
     border-radius: 12px; position: relative; overflow: hidden;
 }
 .kpi::after {
     content: ''; position: absolute; right: -20px; top: -20px;
     width: 80px; height: 80px; border-radius: 50%;
-    background: radial-gradient(circle, rgba(245,215,110,0.08), transparent 70%);
+    background: radial-gradient(circle, rgba(181,235,123,0.08), transparent 70%);
     pointer-events: none;
 }
-.kpi .v { font-size: 1.55rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent, #f5d76e); }
+.kpi .v { font-size: 1.55rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent, #b5eb7b); }
 .kpi .l { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--pg-meta, #a0a0a0); font-weight: 700; margin-top: 4px; }
-.kpi.danger .v { color: var(--pg-err, #ec7063); }
-.kpi.warn .v { color: var(--pg-warn, #f5d76e); }
-.kpi.ok .v { color: var(--pg-ok, #58d68d); }
-.kpi.info .v { color: var(--pg-info, #6dc2f0); }
+.kpi.danger .v { color: var(--pg-err, #f0625f); }
+.kpi.warn .v { color: var(--pg-warn, #b5eb7b); }
+.kpi.ok .v { color: var(--pg-ok, #4cc46f); }
+.kpi.info .v { color: var(--pg-info, #c9f1a0); }
 
 /* Health */
 .health {
     padding: 20px 24px; background: var(--pg-card-bg, #1a1a1a);
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, rgba(181,235,123,0.22));
     border-radius: 14px; display: grid;
     grid-template-columns: auto 1fr auto; gap: 20px; align-items: center;
 }
@@ -134,37 +134,37 @@ body {
 .health-ring .val {
     position: absolute; inset: 0;
     display: flex; align-items: center; justify-content: center;
-    font-size: 1.5rem; font-weight: 800; color: var(--pg-accent, #f5d76e);
+    font-size: 1.5rem; font-weight: 800; color: var(--pg-accent, #b5eb7b);
 }
 .health .title { font-size: 1.05rem; font-weight: 800; color: var(--pg-text); }
 .health .desc { font-size: 0.85rem; color: var(--pg-meta); margin-top: 4px; line-height: 1.5; }
 .health .badge { padding: 6px 14px; border-radius: 20px; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; }
-.health .badge.ok { background: rgba(46,204,113,0.18); color: #58d68d; }
-.health .badge.warn { background: rgba(241,196,15,0.20); color: #f5d76e; }
-.health .badge.danger { background: rgba(231,76,60,0.20); color: #ec7063; }
+.health .badge.ok { background: rgba(76,196,111,0.18); color: #4cc46f; }
+.health .badge.warn { background: rgba(181,235,123,0.20); color: #b5eb7b; }
+.health .badge.danger { background: rgba(229,57,53,0.20); color: #f0625f; }
 
 /* Layout */
 .main-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; align-items: start; }
 @media (max-width: 1200px) { .main-grid { grid-template-columns: 1fr; } }
 .col { display: flex; flex-direction: column; gap: 14px; }
 
-.card { padding: 16px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22)); border-radius: 14px; }
+.card { padding: 16px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, rgba(181,235,123,0.22)); border-radius: 14px; }
 .card-title {
     display: flex; align-items: center; gap: 8px;
     font-size: 0.78rem; font-weight: 800;
     text-transform: uppercase; letter-spacing: 0.8px;
-    color: var(--pg-accent, #f5d76e);
+    color: var(--pg-accent, #b5eb7b);
     margin-bottom: 12px; padding-bottom: 8px;
-    border-bottom: 1px dashed var(--pg-card-border-soft, rgba(245,215,110,0.14));
+    border-bottom: 1px dashed var(--pg-card-border-soft, rgba(181,235,123,0.14));
 }
 .card-title .cnt {
     margin-left: auto; font-size: 0.68rem;
     padding: 1px 8px; border-radius: 8px;
-    background: var(--pg-accent-bg, rgba(245,215,110,0.14));
-    color: var(--pg-accent, #f5d76e); font-weight: 700;
+    background: var(--pg-accent-bg, rgba(181,235,123,0.14));
+    color: var(--pg-accent, #b5eb7b); font-weight: 700;
 }
-.card-title.danger { color: var(--pg-err, #ec7063); }
-.card-title.warn { color: var(--pg-warn, #f5d76e); }
+.card-title.danger { color: var(--pg-err, #f0625f); }
+.card-title.warn { color: var(--pg-warn, #b5eb7b); }
 
 table.mini { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 table.mini th { text-align: left; padding: 6px 8px; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: var(--pg-meta); border-bottom: 1px solid var(--pg-card-border-soft); white-space: nowrap; }
@@ -236,8 +236,8 @@ table.mini td.muted { color: var(--pg-meta); }
                 <div class="card-title"><span>📈</span><span>Динамика активности за период</span></div>
                 <div class="chart-wrap" id="chartActivity"></div>
                 <div class="chart-legend">
-                    <div class="it"><span class="sw" style="background:#6dc2f0;"></span>Часы в день</div>
-                    <div class="it"><span class="sw" style="background:#58d68d;"></span>Закрыто задач</div>
+                    <div class="it"><span class="sw" style="background:#c9f1a0;"></span>Часы в день</div>
+                    <div class="it"><span class="sw" style="background:#4cc46f;"></span>Закрыто задач</div>
                 </div>
             </div>
             <div class="card">
@@ -336,7 +336,7 @@ function renderHealth(s){
     var verdict = score >= 75 ? 'Хорошо' : (score >= 50 ? 'Есть проблемы' : 'Критично');
     var r = 36, c = 2 * Math.PI * r;
     var dash = c * (score / 100);
-    var color = score >= 75 ? '#58d68d' : (score >= 50 ? '#f5d76e' : '#ec7063');
+    var color = score >= 75 ? '#4cc46f' : (score >= 50 ? '#b5eb7b' : '#f0625f');
     var ring = ''
         + '<div class="health-ring">'
         +   '<svg width="88" height="88" viewBox="0 0 88 88">'
@@ -375,12 +375,12 @@ function renderChartActivity(series){
         out += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + bh + '" fill="url(#barGrad)" rx="2"><title>' + d.date + ': ' + fmtH(d.hours) + '</title></rect>';
         var dy = PAD.t + innerH - (d.done / maxD) * (innerH * 0.4);
         var cx = PAD.l + i * bw + bw * 0.5;
-        out += '<circle cx="' + cx + '" cy="' + dy + '" r="2.5" fill="#58d68d"><title>' + d.date + ': закрыто ' + d.done + '</title></circle>';
+        out += '<circle cx="' + cx + '" cy="' + dy + '" r="2.5" fill="#4cc46f"><title>' + d.date + ': закрыто ' + d.done + '</title></circle>';
         if (i % Math.max(1, Math.floor(n / 10)) === 0) {
             out += '<text x="' + cx + '" y="' + (H - 8) + '" font-size="9" fill="var(--pg-meta)" text-anchor="middle">' + fmtD(d.date) + '</text>';
         }
     });
-    out += '<defs><linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6dc2f0"/><stop offset="100%" stop-color="#0277bd"/></linearGradient></defs>';
+    out += '<defs><linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#c9f1a0"/><stop offset="100%" stop-color="#1c4415"/></linearGradient></defs>';
     out += '</svg>';
     el.innerHTML = out;
 }
@@ -389,10 +389,10 @@ function renderChartStatus(data){
     var el = document.getElementById('chartStatus');
     var legend = document.getElementById('legendStatus');
     var items = [
-        { key: 'active', label: 'Активные', color: '#6dc2f0' },
-        { key: 'paused', label: 'Приостановлены', color: '#f5d76e' },
-        { key: 'overdue', label: 'Просрочены', color: '#ec7063' },
-        { key: 'done', label: 'Выполнены', color: '#58d68d' },
+        { key: 'active', label: 'Активные', color: '#c9f1a0' },
+        { key: 'paused', label: 'Приостановлены', color: '#b5eb7b' },
+        { key: 'overdue', label: 'Просрочены', color: '#f0625f' },
+        { key: 'done', label: 'Выполнены', color: '#4cc46f' },
         { key: 'archived', label: 'Архив', color: '#a0a0a0' }
     ];
     var total = items.reduce(function(s, it){ return s + (data[it.key] || 0); }, 0);
