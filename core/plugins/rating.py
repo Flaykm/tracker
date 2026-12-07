@@ -16,8 +16,11 @@
 администратор. Относительный путь считается от каталога core/.
 Файл перечитывается при изменении mtime/size, а также по кнопке «Обновить»
 (/data?refresh=1, мимо кеша); frontend опрашивает API, пока вкладка открыта. Разметка вкладки — в tracker.html.
+Режим редактирования таблицы проектов (кнопка-карандаш, только admin): POST /cells пишет
+правки прямо в XLSX (openpyxl, атомарная замена файла, копия прежней версии — *.before_edit.xlsx),
+после чего клиент перерисовывает оба графика и таблицу из перечитанного файла.
 """
-__version__ = '1.3'
+__version__ = '1.4'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов из XLSX'
 
 import io
@@ -51,6 +54,10 @@ MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в р�
 UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
 PROJECTS_SKIP_COLS = ('номер', 'дата обновления')  # столбцы листа проектов, которые не показываются
 ORDER_COL = 'Порядковый номер'           # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
+EDIT_MAX_CELLS = 500                   # правок за один запрос /cells
+EDIT_MAX_LEN = 32000                   # символов в одной ячейке (лимит Excel — 32767)
+RE_EDIT_NUM = re.compile(r'^[+-]?\d+(?:[.,]\d+)?$')
+RE_EDIT_DATE = re.compile(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$')
 FORCE_MIN_GAP = 2.0                    # кнопка «Обновить»: не чаще одного перечитывания файла за 2 с
 _NS_M = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 _NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
@@ -195,12 +202,16 @@ def _rows_to_projects(rows):
     used, names = [used[k] for k in keep], [names[k] for k in keep]
     date_cols = [_norm(n).startswith('дата') for n in names]
     add_no = _norm(ORDER_COL) not in [_norm(n) for n in names]
-    out = []
+    out, ks = [], []
     for k, r in enumerate(body, 1):  # k — исходный порядковый номер строки на листе
         cells = [_cell(r[j] if j < len(r) else None, dc) for j, dc in zip(used, date_cols)]
         if any(c is not None for c in cells):
             out.append(([k] if add_no else []) + cells)
+            ks.append(k)
+    # для режима редактирования: строка листа = header_row + k, столбец листа — src_cols (с 1; None — не правится)
     return {'columns': ([ORDER_COL] if add_no else []) + names, 'rows': out[:MAX_PROJECT_ROWS],
+            'keys': ks[:MAX_PROJECT_ROWS], 'header_row': hdr_i + 1,
+            'src_cols': ([None] if add_no else []) + [j + 1 for j in used],
             'total': len(out), 'error': ''}
 
 
@@ -416,6 +427,114 @@ def _load(resolved, force=False):
     return data
 
 
+class EditConflict(ValueError):
+    pass
+
+
+_SAVE_LOCK = threading.Lock()
+
+
+def _edit_value(raw, old, date_col):
+    """Текст из редактора -> значение ячейки. Пусто -> None; число -> число (если в ячейке не текст);
+    в столбце «Дата…» «дд.мм.гггг» -> дата; иначе текст как введён (без пробелов по краям)."""
+    t = str('' if raw is None else raw).replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not t:
+        return None
+    if date_col:
+        m = RE_EDIT_DATE.match(t)
+        if m:
+            try:
+                return datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            except ValueError:
+                pass
+    if RE_EDIT_NUM.match(t) and not isinstance(old, str):
+        v = float(t.replace(',', '.'))
+        return int(v) if (v.is_integer() and '.' not in t and ',' not in t) else v
+    return t
+
+
+def _save_cells(resolved, version, edits):
+    """Пишет правки в лист проектов XLSX. edits: [{'k', 'j', 'name', 'value'}] —
+    k = порядковый номер строки, j = индекс столбца в ответе /data, name — его заголовок.
+    Возвращает число изменённых ячеек. ValueError — понятная причина для UI."""
+    import openpyxl
+    from openpyxl.cell.cell import MergedCell
+    if resolved.suffix.lower() not in ALLOWED_EXT:
+        raise ValueError('Нужен файл .xlsx')
+    with _SAVE_LOCK:
+        try:
+            st = resolved.stat()
+            raw = resolved.read_bytes()
+        except OSError:
+            raise ValueError('Не удалось прочитать файл таблицы')
+        if version != '%d-%d' % (st.st_mtime_ns, st.st_size):
+            raise EditConflict('Файл таблицы изменился после загрузки. Данные обновлены — повторите правку')
+        keep_vba = resolved.suffix.lower() == '.xlsm'
+        wb = openpyxl.load_workbook(io.BytesIO(raw), keep_vba=keep_vba)
+        for w in wb.worksheets:  # openpyxl не пересчитывает формулы: после сохранения их значения пропадут
+            for row in w.iter_rows():
+                for c in row:
+                    if c.data_type == 'f':
+                        raise ValueError('В книге есть формулы (лист «%s», %s). После сохранения из трекера '
+                                         'их значения пропадут до пересчёта в Excel, поэтому править такую книгу '
+                                         'нужно в Excel' % (w.title, c.coordinate))
+        ws = next((wb[sn] for sn in wb.sheetnames if _norm(sn) == _norm(PROJECTS_SHEET)), None)
+        if ws is None:
+            raise ValueError('В файле нет листа «' + PROJECTS_SHEET + '»')
+        info = _rows_to_projects(list(ws.iter_rows(min_row=1, values_only=True)))
+        cols, src, hdr = info['columns'], info['src_cols'], info['header_row']
+        body_len = ws.max_row - hdr
+        changed = 0
+        for e in edits:
+            try:
+                k, j = int(e.get('k')), int(e.get('j'))
+            except (TypeError, ValueError, AttributeError):
+                raise ValueError('Некорректная правка')
+            if not (0 <= j < len(cols)) or cols[j] != e.get('name'):
+                raise EditConflict('Столбцы на листе изменились. Данные обновлены — повторите правку')
+            if src[j] is None:
+                raise ValueError('Столбец «' + cols[j] + '» не редактируется')
+            if not (1 <= k <= body_len):
+                raise EditConflict('Строки на листе изменились. Данные обновлены — повторите правку')
+            val = e.get('value')
+            if val is not None and not isinstance(val, (str, int, float)):
+                raise ValueError('Некорректное значение')
+            if isinstance(val, str) and len(val) > EDIT_MAX_LEN:
+                raise ValueError('Текст в ячейке длиннее %d символов' % EDIT_MAX_LEN)
+            cell = ws.cell(row=hdr + k, column=src[j])
+            if isinstance(cell, MergedCell):
+                raise ValueError('Ячейка %s входит в объединённую область' % cell.coordinate)
+            new = _edit_value(val, cell.value, _norm(cols[j]).startswith('дата'))
+            if new == cell.value:
+                continue
+            cell.value = new
+            if isinstance(new, datetime):
+                cell.number_format = 'DD.MM.YYYY'
+            changed += 1
+        if not changed:
+            return 0
+        buf = io.BytesIO()
+        wb.save(buf)
+        new_raw = buf.getvalue()
+        _parse(new_raw)  # книга после правки должна читаться так же, как исходная
+        backup = resolved.with_name(resolved.stem + '.before_edit' + resolved.suffix)
+        tmp = resolved.with_name('.rating_' + secrets.token_hex(6) + '.tmp')
+        try:
+            backup.write_bytes(raw)
+            tmp.write_bytes(new_raw)
+            os.replace(str(tmp), str(resolved))
+        except OSError as ex:
+            print('[rating] save cells: ' + str(ex))
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise ValueError('Не удалось записать файл таблицы (возможно, он открыт в Excel)')
+        with _LOCK:
+            _CACHE['key'] = None
+        return changed
+
+
 def register(app, db, hooks):
     print('[rating] v' + __version__ + ' · ' + __description__)
 
@@ -465,6 +584,39 @@ def register(app, db, hooks):
         except Exception:
             out.update(quarters=[], rows=[], version='', file_error='Ошибка чтения таблицы')
         return jsonify(out)
+
+    @app.route('/api/plugins/rating/cells', methods=['POST'])
+    def _rating_cells():
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') != 'admin':
+            return jsonify({'success': False, 'error': 'Править таблицу может только администратор'}), 403
+        body = request.get_json(silent=True) or {}
+        edits, version = body.get('edits'), str(body.get('version') or '')
+        if not isinstance(edits, list) or not edits or not all(isinstance(e, dict) for e in edits):
+            return jsonify({'success': False, 'error': 'Нет правок'}), 400
+        if len(edits) > EDIT_MAX_CELLS:
+            return jsonify({'success': False, 'error': 'Слишком много правок за раз (больше %d)' % EDIT_MAX_CELLS}), 400
+        path_str = _path_setting()
+        try:
+            resolved = _resolve(path_str)
+            changed = _save_cells(resolved, version, edits)
+            data = _load(resolved)
+        except EditConflict as e:
+            return jsonify({'success': False, 'error': str(e), 'conflict': True}), 409
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        except Exception as e:
+            print('[rating] cells: %s: %s' % (type(e).__name__, e))
+            return jsonify({'success': False, 'error': 'Не удалось сохранить правки'}), 500
+        if changed:
+            _audit(u, 'update', 'rating_cells', {'path': path_str, 'cells': changed,
+                                                  'edits': [{'k': e.get('k'), 'col': e.get('name')} for e in edits[:50]]})
+        return jsonify({'success': True, 'saved': changed, 'can_edit_path': True, 'path': path_str,
+                        'resolved_path': str(resolved), 'quarters': data['quarters'], 'rows': data['rows'],
+                        'load': data.get('load'), 'projects': data.get('projects'),
+                        'version': data['version'], 'updated_at': data['updated_at']})
 
     @app.route('/api/plugins/rating/path', methods=['POST'])
     def _rating_path():
@@ -626,6 +778,29 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-grid{position:absolute;top:-3px;bottom:-3px;width:0;border-left:1px dashed var(--trk-card-border)}',
       '#panel-rating .rt-bar{position:relative;height:100%;background:#2e9e4f;border-radius:0 4px 4px 0;min-width:24px}',
       '#panel-rating .rt-bar.rt-top{outline:2px solid #f5d76e;outline-offset:1px}',
+      '#panel-rating .rt-bank .rt-rank-in{position:static;display:inline-flex;vertical-align:middle;margin-left:8px;border-radius:4px;background:var(--trk-meta);color:var(--trk-card-bg)}',
+      '#panel-rating .rt-bank .rt-rank-in.rt-rank-w{width:34px}',
+      '#panel-rating .rt-bank .rt-rank-in.rt-rank-top{background:#f5d76e;color:#1b1b1b}',
+      '#panel-rating .ry-bar{display:flex;background:none;overflow:hidden;min-width:0}',
+      '#panel-rating .ry-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;overflow:hidden;white-space:nowrap;box-shadow:inset -1px 0 0 rgba(0,0,0,.18)}',
+      '#panel-rating .ry-seg:last-child{box-shadow:none}',
+      '#panel-rating .ry-q0{background:#9ad5ae;color:#0c2a16}',
+      '#panel-rating .ry-q1{background:#5dbb7c;color:#0c2a16}',
+      '#panel-rating .ry-q2{background:#2e9e4f;color:#fff}',
+      '#panel-rating .ry-q3{background:#1d6b35;color:#fff}',
+      '#panel-rating .ry-sum{position:absolute;top:50%;transform:translateY(-50%);font-size:12px;font-weight:700;color:var(--trk-text);white-space:nowrap;padding-left:6px}',
+      '#panel-rating .rt-chart .ry-legend{grid-column:2}',
+      '#panel-rating .rp-table .rp-w0{width:1%;min-width:0;max-width:none}',
+      '#panel-rating .rp-table th.rp-num .rp-hbtn,#panel-rating .rp-table th.rp-num .rp-hbtn *{white-space:normal;word-break:keep-all;overflow-wrap:normal;text-overflow:clip}',
+      '#panel-rating .rp-table th.rp-w0 .rp-hbtn{white-space:normal;line-height:1.15;word-break:normal}',
+      '#panel-rating .rp-znum{display:inline-flex;align-items:center;gap:2px;color:var(--trk-text)}',
+      '#panel-rating .rp-znum input{width:52px;height:28px;padding:0 6px;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg,transparent);color:var(--trk-text);font:inherit;font-size:12px;text-align:right}',
+      '#panel-rating #rpEdit.on{background:#b5eb7b;color:#1b1b1b;border-color:#b5eb7b}',
+      '#panel-rating .rp-editing .rp-table td.rp-editable{cursor:text;box-shadow:inset 0 0 0 1px var(--trk-card-border)}',
+      '#panel-rating .rp-editing .rp-table td.rp-editable:hover{box-shadow:inset 0 0 0 1px #2e9e4f}',
+      '#panel-rating .rp-table td.rp-dirty{background:rgba(245,215,110,.22)}',
+      '#panel-rating .rp-table td.rp-editing-cell{padding:2px}',
+      '#panel-rating .rp-ed{display:block;width:100%;min-width:6em;box-sizing:border-box;resize:vertical;font:inherit;color:var(--trk-text);background:var(--trk-input-bg,var(--trk-card-bg));border:1px solid #2e9e4f;border-radius:6px;padding:4px 6px}',
       '#panel-rating .rt-rank{position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.32);color:#fff;font-size:12px;font-weight:700}',
       '#panel-rating .rt-val{position:absolute;top:50%;transform:translateY(-50%);font-size:12px;color:var(--trk-text);white-space:nowrap;padding-left:6px}',
       '#panel-rating .rt-axis{position:relative;height:20px;border-top:1px solid var(--trk-meta)}',
@@ -754,11 +929,12 @@ var SEASONS = { 'зима': 0, 'весна': 1, 'лето': 2, 'осень': 3 }
 var RE_DATE = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/;
 var RE_SEASON = /^(зима|весна|лето|осень)\s+(\d{4})$/i;
 var LS_KEY = 'trk.rating.projects.v1';        // порядок/скрытие столбцов и масштаб — в браузере
-var CUT = { 'название проекта': 60, 'комментарий': 90 };  // символов в свёрнутой ячейке
-var CUT_LONG = 90;                             // прочие столбцы с очень длинным текстом
-var ZOOM = { min: 60, max: 150, step: 10 };
+var CUT_WORDS = { 'название проекта': 4, 'комментарий': 6 };  // слов в свёрнутой ячейке
+var CUT_LONG = 90;                             // прочие столбцы с очень длинным текстом — символов
+var ZOOM = { min: 0, max: 100 };               // масштаб, %: 100 — обычный шрифт 13 px, 0 — половина (6,5 px)
+function zoomScale(z){ return 0.5 + z / 200; }
 function dict(){ return Object.create(null); }
-var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], rows: [],
+var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], edit: false, pend: dict(), ed: null, saving: false,
     sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, collapsed: false, menu: null, drag: null };
 
 function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
@@ -767,13 +943,13 @@ function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().
         var p = JSON.parse(localStorage.getItem(LS_KEY) || '{}') || {};
         if (Array.isArray(p.order)) proj.order = p.order.filter(function(x){ return typeof x === 'string'; });
         if (Array.isArray(p.hidden)) p.hidden.forEach(function(x){ if (typeof x === 'string') proj.hidden[x] = true; });
-        var z = +p.zoom;
-        if (z >= ZOOM.min && z <= ZOOM.max) proj.zoom = z;
+        var z = p.zoomPct;  // прежнее поле zoom (60–150%) не переносится: шкала другая
+        if (typeof z === 'number' && z >= ZOOM.min && z <= ZOOM.max) proj.zoom = Math.round(z);
         proj.collapsed = p.collapsed === true;
     } catch (e) {}
 })();
 function savePrefs(){
-    try { localStorage.setItem(LS_KEY, JSON.stringify({ order: proj.order, hidden: Object.keys(proj.hidden), zoom: proj.zoom, collapsed: !!proj.collapsed })); } catch (e) {}
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ order: proj.order, hidden: Object.keys(proj.hidden), zoomPct: proj.zoom, collapsed: !!proj.collapsed })); } catch (e) {}
 }
 
 function cellKind(v){
@@ -816,8 +992,10 @@ function prepProjects(p){
             maxLen = Math.max(maxLen, String(r[j]).length);
         });
         var best = ['number', 'date', 'season'].sort(function(a, b){ return cnt[b] - cnt[a]; })[0];
-        proj.cut[j] = CUT[norm(raw[j])] || (maxLen > 120 ? CUT_LONG : 0);
-        proj.width[j] = proj.cut[j] ? 3 : (maxLen > 8 || String(raw[j]).length > 12) ? 2 : 1;
+        proj.cutW[j] = CUT_WORDS[norm(raw[j])] || 0;
+        proj.cut[j] = proj.cutW[j] ? 0 : (maxLen > 120 ? CUT_LONG : 0);
+        proj.width[j] = norm(raw[j]) === 'порядковый номер' ? 0 :
+            (proj.cut[j] || proj.cutW[j]) ? 3 : (maxLen > 8 || String(raw[j]).length > 12) ? 2 : 1;
         return (n && cnt[best] * 2 >= n) ? best : 'text';
     });
     proj.rows = rows.map(function(r, i){
@@ -874,23 +1052,30 @@ function viewRows(){
     return list;
 }
 function colCls(j){ return 'rp-w' + proj.width[j] + (proj.kinds[j] === 'number' ? ' rp-num' : ''); }
+function editable(j){ var sc = proj.src && proj.src.src_cols; return !!(sc && sc[j] != null); }
+function cellText(r, j){ var k = r.i + ':' + j; return k in proj.pend ? proj.pend[k] : r.text[j]; }
 function cellInner(r, j){
-    var t = r.text[j], lim = proj.cut[j];
-    if (!lim) return esc(t);
-    var flat = t.replace(/\s+/g, ' ').trim();
-    if (flat.length <= lim) return esc(t);
+    var t = cellText(r, j), lim = proj.cut[j], lw = proj.cutW[j];
+    if (!lim && !lw) return esc(t);
+    var flat = t.replace(/\s+/g, ' ').trim(), prev;
+    if (lw) {  // «Название проекта» — 4 слова, «Комментарий» — 6 слов
+        var words = flat ? flat.split(' ') : [];
+        if (words.length <= lw) return esc(t);
+    } else if (flat.length <= lim) return esc(t);
     if (proj.open[r.i + ':' + j]) {
         return '<div class="rp-full">' + esc(t) + '<button type="button" class="rp-less" aria-expanded="true" title="Свернуть текст">Скрыть</button></div>';
     }
-    var sp = flat.lastIndexOf(' ', lim), cut = sp > lim * 0.6 ? sp : lim;
-    var prev = flat.slice(0, cut).replace(/[\s,.;:\u2013\u2014-]+$/, '');
+    if (lw) prev = words.slice(0, lw).join(' ');
+    else { var sp = flat.lastIndexOf(' ', lim), cut = sp > lim * 0.6 ? sp : lim; prev = flat.slice(0, cut); }
+    prev = prev.replace(/[\s,.;:\u2013\u2014-]+$/, '');
     return '<div class="rp-cut"><span class="rp-prev">' + esc(prev) + '</span>' +
         '<button type="button" class="rp-more" aria-expanded="false" aria-label="Показать текст полностью" title="Показать полностью">…</button></div>';
 }
 function projBody(list, vis){
     return list.map(function(r){
         return '<tr data-i="' + r.i + '">' + vis.map(function(j){
-            return '<td data-c="' + j + '" class="' + colCls(j) + '">' + cellInner(r, j) + '</td>';
+            var dirty = (r.i + ':' + j) in proj.pend;
+            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.edit && editable(j) ? ' rp-editable' : '') + (dirty ? ' rp-dirty' : '') + '">' + cellInner(r, j) + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
@@ -912,27 +1097,48 @@ function projMetaHtml(shown){
     var s = esc('Строк: ' + shown + (shown !== total ? ' из ' + total : '') +
         (all > total ? ' (в файле ' + all + ', загружены первые ' + total + ')' : ''));
     if (nf) return s + ' · фильтров: ' + nf + ' · <button type="button" class="rp-link" id="rpResetFilters">Сбросить фильтры</button>';
-    return s + esc(' · нажмите на заголовок столбца, чтобы отсортировать или отфильтровать');
+    if (proj.edit) return s + esc(' · правка: нажмите на ячейку; Enter — сохранить, Shift+Enter — новая строка, Esc — отменить');
+    return s;
 }
 function renderProjTools(){
     var t = byId('ratingProjectsTools');
     if (!t || byId('rpColsBtn')) return;
-    t.innerHTML = '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
+    t.innerHTML = '<button type="button" class="rt-tbtn rt-primary" id="rpEditSave" hidden disabled>Сохранить</button>' +
+        '<button type="button" class="rt-ibtn" id="rpEdit" hidden aria-pressed="false" aria-label="Режим редактирования таблицы" title="Режим редактирования: правки сохраняются в файл таблицы">' + ICON_PENCIL + '</button>' +
+        '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
         '<div class="rp-zoom"><label for="rpZoom">Масштаб</label>' +
-        '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" value="' + proj.zoom + '">' +
-        '<button type="button" class="rt-tbtn" id="rpZoomVal" title="Вернуть 100%">' + proj.zoom + '%</button></div>';
+        '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" value="' + proj.zoom + '">' +
+        '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>';
+    syncEditUi();
+}
+function syncEditUi(){
+    var b = byId('rpEdit'), sv = byId('rpEditSave'), d = st.data;
+    if (!b) return;
+    var can = !!(d && d.can_edit_path && proj.src && proj.src.src_cols);
+    if (!can && proj.edit) { proj.edit = false; proj.pend = dict(); proj.ed = null; }
+    b.hidden = !can;
+    b.classList.toggle('on', proj.edit);
+    b.setAttribute('aria-pressed', proj.edit ? 'true' : 'false');
+    b.title = proj.edit ? 'Выйти из режима редактирования' : 'Режим редактирования: правки сохраняются в файл таблицы';
+    var n = Object.keys(proj.pend).length;
+    sv.hidden = !proj.edit;
+    sv.disabled = !n || proj.saving;
+    sv.textContent = proj.saving ? 'Сохранение…' : 'Сохранить' + (n ? ' (' + n + ')' : '');
+    var c = byId('rpCollapse'), card = c && c.closest('.rp-card');
+    if (card) card.classList.toggle('rp-editing', proj.edit);
 }
 function updateColsBadge(){
     var b = byId('rpColsBadge');
     if (b) b.textContent = proj.cols.length ? visCols().length + '/' + proj.cols.length : '';
 }
-function setZoom(z){
-    z = Math.max(ZOOM.min, Math.min(ZOOM.max, Math.round(z / ZOOM.step) * ZOOM.step));
+function setZoom(z, keepNum){
+    z = Math.max(ZOOM.min, Math.min(ZOOM.max, Math.round(+z)));
+    if (!isFinite(z)) return;
     proj.zoom = z; savePrefs(); hideTip();
-    var box = byId('ratingProjects'); if (box) box.style.setProperty('--rp-z', String(z / 100));
+    var box = byId('ratingProjects'); if (box) box.style.setProperty('--rp-z', String(zoomScale(z)));
     var r = byId('rpZoom'); if (r && +r.value !== z) r.value = z;
-    var v = byId('rpZoomVal'); if (v) v.textContent = z + '%';
+    var v = byId('rpZoomNum'); if (v && !keepNum && v.value !== String(z)) v.value = z;
 }
 /* сворачивание «Таблицы текущих проектов»: шапка остаётся, таблица и её инструменты скрываются */
 function applyCollapse(){
@@ -954,7 +1160,7 @@ function renderProjects(){
     if (!box) return;
     renderProjTools();
     applyCollapse();
-    box.style.setProperty('--rp-z', String(proj.zoom / 100));
+    box.style.setProperty('--rp-z', String(zoomScale(proj.zoom)));
     var d = st.data, msg = '';
     var p = d && d.projects;
     if (!d) msg = '<div class="rt-empty">Загрузка…</div>';
@@ -962,7 +1168,8 @@ function renderProjects(){
     else if (!p) msg = '<div class="rt-empty">Нет данных о проектах</div>';
     else if (p.error) msg = '<div class="rt-empty rt-error">' + esc(p.error) + '</div>';
     if (msg) { closePop(false); hideTip(); box.innerHTML = msg; return; }
-    if (p !== proj.src) { proj.src = p; closePop(false); prepProjects(p); }
+    if (p !== proj.src) { proj.src = p; closePop(false); proj.pend = dict(); proj.ed = null; prepProjects(p); }
+    syncEditUi();
     if (!proj.cols.length || !proj.rows.length) {
         box.innerHTML = '<div class="rt-empty">На листе «Данные для расчета QlikSense» нет строк с данными</div>';
         updateColsBadge();
@@ -982,8 +1189,83 @@ function refreshProjects(){
         '<tr><td class="rp-none" colspan="' + vis.length + '">Нет строк, подходящих под выбранные фильтры</td></tr>';
     var m = byId('ratingProjectsMeta'); if (m) m.innerHTML = projMetaHtml(list.length);
     sc.scrollTop = top; sc.scrollLeft = left;
+    proj.ed = null;
     updateColsBadge();
     applyCollapse();
+    syncEditUi();
+}
+
+/* ---- режим редактирования (кнопка-карандаш, только admin) ----
+   Ячейка -> поле ввода; Enter — сохранить все правки в файл, Shift+Enter — новая строка, Esc — отменить ячейку.
+   Ушёл фокус — правка остаётся несохранённой (ячейка подсвечена), «Сохранить (N)» пишет их все. */
+function toggleEdit(){
+    if (proj.saving) return;
+    if (proj.edit) {
+        commitEditor(false);
+        var n = Object.keys(proj.pend).length;
+        if (n && !confirm('Несохранённых правок: ' + n + '. Выйти без сохранения?')) return;
+        proj.pend = dict();
+    }
+    proj.edit = !proj.edit;
+    closePop(false); hideTip();
+    refreshProjects();
+}
+function openEditor(td){
+    var tr = td.parentNode, i = +tr.getAttribute('data-i'), j = +td.getAttribute('data-c'), r = proj.rows[i];
+    if (!r || !editable(j)) return;
+    if (proj.ed && proj.ed.td === td) return;
+    commitEditor(false);
+    hideTip();
+    var val = cellText(r, j), lines = Math.min(8, Math.max(1, val.split('\n').length, Math.ceil(val.length / 40)));
+    td.classList.add('rp-editing-cell');
+    td.innerHTML = '<textarea class="rp-ed" rows="' + lines + '" aria-label="' + esc(proj.cols[j]) + '" spellcheck="false"></textarea>';
+    var ta = td.querySelector('textarea');
+    ta.value = val;
+    proj.ed = { td: td, i: i, j: j, ta: ta };
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+function commitEditor(cancel){  // поле ввода -> правка в proj.pend (или отмена), ячейка снова текстом
+    var e = proj.ed;
+    if (!e) return;
+    proj.ed = null;
+    var r = proj.rows[e.i], k = e.i + ':' + e.j;
+    if (!cancel) {
+        var v = e.ta.value.replace(/\r\n?/g, '\n');
+        if (v.trim() === String(r.text[e.j]).trim()) delete proj.pend[k]; else proj.pend[k] = v;
+    }
+    if (document.contains(e.td)) {
+        e.td.classList.remove('rp-editing-cell');
+        e.td.classList.toggle('rp-dirty', k in proj.pend);
+        e.td.innerHTML = cellInner(r, e.j);
+    }
+    syncEditUi();
+}
+function saveEdits(){
+    commitEditor(false);
+    var keys = Object.keys(proj.pend);
+    if (!keys.length || proj.saving || !proj.src) return;
+    var srcKeys = proj.src.keys || [];
+    var edits = keys.map(function(k){
+        var p = k.split(':'), i = +p[0], j = +p[1];
+        return { k: srcKeys[i], j: j, name: (proj.src.columns || [])[j], value: proj.pend[k] };
+    });
+    proj.saving = true; syncEditUi();
+    window.trkApiJson('/api/plugins/rating/cells', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: st.version, edits: edits }), label: 'Сохранение таблицы' })
+        .then(function(d){
+            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка сохранения');
+            proj.pend = dict(); proj.saving = false;
+            load(true);  // оба графика и таблица — из перечитанного файла
+            if (window.trkNotify) window.trkNotify(d.saved ? '✅ Сохранено ячеек: ' + d.saved + ', графики обновлены' : 'Изменений нет', 'success');
+        })
+        .catch(function(err){
+            proj.saving = false;
+            var msg = String(err && err.message || err), conflict = /^HTTP 409/.test(msg);
+            msg = msg.replace(/^HTTP \d+ — /, '');
+            if (conflict) { proj.pend = dict(); load(true); }  // файл изменился: правки не применимы
+            syncEditUi();
+            if (window.trkNotify) window.trkNotify('❌ ' + msg, 'error');
+        });
 }
 
 /* ---- всплывающие окна таблицы: меню столбца и выбор колонок ---- */
@@ -1263,7 +1545,12 @@ document.addEventListener('click', function(e){
     if (hb) { openColMenu(hb); return; }
     if (t.closest('#rpColsBtn')) { openColsPop(byId('rpColsBtn')); return; }
     if (m) closePop(false);
-    if (t.closest('#rpZoomVal')) { setZoom(100); return; }
+    if (t.closest('#rpEdit')) { toggleEdit(); return; }
+    if (t.closest('#rpEditSave')) { saveEdits(); return; }
+    if (proj.edit) {
+        var etd = t.closest('#ratingProjects td.rp-editable');
+        if (etd) { if (!t.closest('textarea')) openEditor(etd); return; }
+    }
     if (t.closest('#rpResetFilters')) { proj.filters = dict(); refreshProjects(); return; }
     var mb = t.closest('#ratingProjects .rp-more, #ratingProjects .rp-less');
     if (mb) {
@@ -1275,8 +1562,16 @@ document.addEventListener('click', function(e){
         var nb = td.querySelector('.rp-more, .rp-less'); if (nb) nb.focus({ preventScroll: true });
     }
 });
+document.addEventListener('focusout', function(e){
+    var ed = proj.ed;
+    if (!ed || e.target !== ed.ta) return;
+    var to = e.relatedTarget;
+    if (to && to.id === 'rpEditSave') return;  // «Сохранить» сам заберёт значение
+    setTimeout(function(){ if (proj.ed === ed) commitEditor(false); }, 0);
+});
 document.addEventListener('change', function(e){
     var t = e.target, m = proj.menu;
+    if (t && t.id === 'rpZoomNum') { setZoom(t.value === '' ? proj.zoom : +t.value); return; }
     if (!t || !m || !m.el.contains(t) || t.type !== 'checkbox') return;
     if (m.type === 'cols') { colsAction('toggle', t); return; }
     if (t.getAttribute('data-act') === 'nonempty') { colMenuAction('nonempty', t); return; }
@@ -1290,9 +1585,17 @@ document.addEventListener('input', function(e){
     var t = e.target;
     if (!t) return;
     if (t.id === 'rpZoom') { setZoom(+t.value); return; }
+    if (t.id === 'rpZoomNum') { if (t.value !== '' && isFinite(+t.value)) setZoom(+t.value, true); return; }
     if (proj.menu && proj.menu.type === 'col' && t.classList && t.classList.contains('rp-search') && proj.menu.el.contains(t)) syncColMenu();
 });
 document.addEventListener('keydown', function(e){
+    var t = e.target;
+    if (t && t.id === 'rpZoomNum' && e.key === 'Enter') { e.preventDefault(); setZoom(t.value === '' ? proj.zoom : +t.value); t.blur(); return; }
+    if (proj.ed && t === proj.ed.ta) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); saveEdits(); return; }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var td = proj.ed.td; commitEditor(true); td.focus && td.focus(); return; }
+        return;
+    }
     if (e.key !== 'Escape') return;
     if (proj.menu) { e.preventDefault(); e.stopPropagation(); closePop(true); return; }
     if (tip.el && !tip.el.hidden) hideTip();
@@ -1359,7 +1662,7 @@ function sliderModel(){
         if (year != null && y === year && hasScores(j)) yearQs.push(j);
     });
     var stops = [];
-    if (yearQs.length) stops.push({ key: YEAR_KEY, label: 'Итог за год', edge: true });
+    if (yearQs.length) stops.push({ key: YEAR_KEY, label: 'Итог ' + year, edge: true });
     recent.forEach(function(j){ stops.push({ key: qs[j], label: qs[j] }); });
     if (earlier.length) stops.push({ key: EARLIER_KEY, label: 'Ранее', edge: true });
     return { qs: qs, latest: latest, year: year, yearQs: yearQs, earlier: earlier, stops: stops };
@@ -1394,7 +1697,7 @@ function quarterSlider(m){
     return html;
 }
 function stopText(m){
-    if (st.sel === YEAR_KEY) return 'Итог за ' + m.year + ' год';
+    if (st.sel === YEAR_KEY) return 'Итог ' + m.year;
     if (st.sel === EARLIER_KEY) return 'Ранее: ' + st.earlierQ;
     return st.sel;
 }
@@ -1500,8 +1803,8 @@ function yearRows(m){
     m.yearQs.forEach(function(qi){
         quarterRanks(qi).forEach(function(r){
             var b = by[r.bank];
-            if (!b) { b = by[r.bank] = { bank: r.bank, v: 0, n: 0 }; rows.push(b); }
-            b.v += r.rank; b.n++;
+            if (!b) { b = by[r.bank] = { bank: r.bank, v: 0, n: 0, parts: dict() }; rows.push(b); }
+            b.v += r.rank; b.n++; b.parts[qi] = r.rank;
         });
     });
     rows.sort(function(a, b){ return a.v - b.v || a.bank.localeCompare(b.bank, 'ru'); });
@@ -1524,13 +1827,23 @@ function renderBars(){
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
     var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
     var grid = ticks.slice(1).map(function(t){ return '<div class="rt-grid" style="left:' + (t / top * 100) + '%"></div>'; }).join('');
-    var html = '';
-    if (yearMode) html += '<div class="rt-cap">Итог за ' + esc(m.year) + ' год: сумма мест за кварталы ' +
-        esc(m.yearQs.map(function(qi){ return m.qs[qi]; }).reverse().join(', ')) + '. Чем меньше сумма, тем выше ТБ.</div>';
-    html += '<div class="rt-chart">';
-    html += '<div class="rt-ylabel">' + (yearMode ? 'ТБ' : 'Банк') + '</div><div></div>';
+    var html = '', qOrder = m.yearQs.slice().reverse();  // кварталы года слева направо: от раннего к позднему
+    html += '<div class="rt-chart' + (yearMode ? ' rt-year' : '') + '">';
+    html += '<div class="rt-ylabel">Банк</div><div></div>';
     if (!rows.length) html += '<div></div><div class="rt-empty">' + (yearMode ? 'Нет баллов за ' + esc(m.year) + ' год' : 'Нет баллов за выбранный квартал') + '</div>';
-    rows.forEach(function(r){
+    if (yearMode) rows.forEach(function(r){
+        var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank);
+        var segs = qOrder.map(function(qi, qn){
+            var p = r.parts[qi];
+            if (p == null) return '';
+            return '<div class="ry-seg ry-q' + qn + '" style="width:' + (p / r.v * 100) + '%" title="' + esc(m.qs[qi] + ': ' + fmtPlace(p) + ' место') + '">' + esc(fmtPlace(p)) + '</div>';
+        }).join('');
+        var tipText = place + ' место · ' + r.bank + ': сумма мест ' + fmtPlace(r.v) + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '');
+        html += '<div class="rt-bank">' + esc(r.bank) + '<span class="rt-rank rt-rank-in' + (place.length > 2 ? ' rt-rank-w' : '') + (r.rank <= 5 ? ' rt-rank-top' : '') + '" title="' + esc(place + ' место за год') + '">' + esc(place) + '</span></div>' +
+            '<div class="rt-track">' + grid + '<div class="rt-bar ry-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' + segs + '</div>' +
+            '<span class="ry-sum" style="left:' + w + '%" title="' + esc(tipText) + '">' + esc(fmtPlace(r.v)) + '</span></div>';
+    });
+    else rows.forEach(function(r){
         var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), wide = place.length > 2;
         var tipText = yearMode
             ? place + ' место · ' + r.bank + ': сумма мест ' + r.v + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '')
@@ -1544,6 +1857,9 @@ function renderBars(){
         return '<span class="rt-tick" style="left:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
     }).join('') + '</div>';
     html += '<div></div><div class="rt-axis-label">' + (yearMode ? 'Сумма рангов' : 'Количество баллов') + '</div>';
+    if (yearMode && rows.length) html += '<div></div><div class="rl-legend ry-legend">' + qOrder.map(function(qi, qn){
+        return '<span><i class="ry-q' + qn + '"></i>' + esc(m.qs[qi]) + '</span>';
+    }).join('') + '</div>';
     html += '</div>';
     box.innerHTML = html;
 }
@@ -1593,11 +1909,12 @@ function renderLoad(){
     box.innerHTML = html;
 }
 
+var ICON_PENCIL = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
 var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';
 var ICON_REFRESH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 function renderMeta(){
     var m = byId('ratingMeta');
-    if (m) m.textContent = st.data && st.data.updated_at ? 'Файл обновлён: ' + st.data.updated_at : '';
+    if (m) m.textContent = st.data && st.data.updated_at ? 'Последнее обновление: ' + st.data.updated_at : '';
     var tools = byId('ratingTools');
     if (!tools) return;
     if (!byId('ratingRefresh')) {  // справа в шапке: квадратные кнопки-значки, подпись — в title/aria-label
@@ -1615,6 +1932,7 @@ function applyData(d, force){
     st.data = d; st.version = d.version || '';
     if (changed) { renderChart(); renderLoad(); renderProjects(); }
     renderMeta();
+    syncEditUi();
 }
 function load(force){
     if (st.busy) { if (force) st.again = true; return; }
