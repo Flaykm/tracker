@@ -11498,3 +11498,16 @@ body:not(.trk-theme-light) #panel-plan2027 .p27-load-table thead{background:var(
 body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group{background:color-mix(in srgb,var(--pc) 8%,transparent)}
 body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group>summary{color:color-mix(in srgb,var(--pc) 45%,#fff);background:color-mix(in srgb,var(--pc) 24%,transparent)}
 body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group.p27-no-pocket>summary{color:#cbd5e1}
+
+/* Карта проверок: карман — простой текст, сортируемый «Тип», длительность, итоговый документ */
+.kp-table td.kp-pocket-plain { color:#111; font-weight:400; }
+body:not(.trk-theme-light) .kp-table td.kp-pocket-plain { color:var(--trk-text,#e6e6e6); }
+.kp-table th.kp-th-sort { cursor:pointer; user-select:none; white-space:nowrap; }
+.kp-table th.kp-th-sort:hover { text-decoration:underline; }
+.kp-table .kp-type, .kp-table .kp-km, .kp-table .kp-days, .kp-table .kp-lead { white-space:nowrap; }
+.kp-table .kp-days { text-align:right; }
+.kp-table .kp-fdoc { max-width:220px; }
+.kp-doc-link { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
+.tk-final-doc { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.tk-final-doc .btn { padding:4px 12px; font-size:.82rem; }
+.tsum-comments { white-space:normal; line-height:1.4; }

@@ -235,6 +235,8 @@
                     <option value="name_asc">Имя A→Я</option>
                     <option value="name_desc">Имя Я→A</option>
                     <option value="status">По статусу</option>
+                    <option value="audit_type_asc">Тип А→Я</option>
+                    <option value="audit_type_desc">Тип Я→А</option>
                     <option value="overdue_first">Просрочка сверху</option>
                 </select>
             </label>
@@ -566,8 +568,8 @@
         </div>
     </div>
     <div class="form-row task-row-2" id="taskDescFolderRow">
-        <div class="form-group"><label>Описание</label><textarea id="task_description" rows="4"></textarea></div>
-        <div class="form-group"><label>📁 Комментарии</label><textarea id="task_folder" rows="4" maxlength="2000" placeholder="Текущий комментарий по статусу. Дата добавится автоматически при сохранении."></textarea><div class="assignees-hint">Новая строка сохраняется с датой: «10.11.2026 — скинуть первый драфт». Последняя запись видна в колонке «Комментарий».</div></div>
+        <div class="form-group tk-audit-only"><label for="task_km">🔢 КМ</label><input type="text" id="task_km" maxlength="8" inputmode="numeric" placeholder="12-34567" pattern="\d{2}-\d{5}" autocomplete="off" aria-describedby="taskKmHint"><div class="assignees-hint" id="taskKmHint">Формат XX-XXXXX, только цифры.</div></div>
+        <div class="form-group"><label>📁 Комментарии</label><textarea id="task_folder" rows="4" maxlength="2000" placeholder="Текущий комментарий по статусу. Дата добавится автоматически при сохранении."></textarea><div class="assignees-hint">Новая строка сохраняется с датой: «10.11.2026 — скинуть первый драфт».</div></div>
     </div>
     <div class="form-group" id="taskOrdersGroup">
         <label>📄 Документы</label>
@@ -621,7 +623,18 @@
         <input type="number" id="task_load_coef" min="0" step="0.1" inputmode="decimal" placeholder="например: 1.5" autocomplete="off">
         <div class="assignees-hint">Задаётся пользователем, на этапы не делится. Для доп. задачи в проверке добавляется каждому выбранному банку проверки, для остальных — назначенным сотрудникам.</div>
     </div>
+    <div class="form-group tk-audit-only" id="taskFinalDocGroup">
+        <label>📎 Итоговый документ</label>
+        <div class="tk-final-doc" id="taskFinalDocBox"></div>
+    </div>
     <div class="form-row tk-audit-only">
+        <div class="form-group"><label for="task_audit_type">🏷 Тип</label>
+            <select id="task_audit_type">
+                <option value="">— не указан —</option>
+                <option value="АП">АП</option>
+                <option value="Другое">Другое</option>
+            </select>
+        </div>
         <div class="form-group"><label>🧭 Направление</label>
             <select id="task_type">
                 <option value="">— не указан —</option>
