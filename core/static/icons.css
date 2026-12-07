@@ -139,3 +139,8 @@
 /* Иконки в подписях полей форм и в кнопках окон: 14 px, как в строке фильтров */
 .form-group > label .ic{width:14px;height:14px;vertical-align:-2px;margin-right:.15em}
 .modal .btn .ic{width:14px;height:14px;vertical-align:-2px}
+
+/* Авторство иконок Icons8 (требование бесплатной лицензии). Строка в потоке страницы, не фиксирована. */
+.icons-credit { clear: both; padding: 16px 12px 20px; text-align: center; font-size: 11px; line-height: 1.4; color: var(--ui-text-3, #a3a3a3); }
+.icons-credit a { color: inherit; text-decoration: underline; text-decoration-color: var(--ui-lime, #b5eb7b); text-underline-offset: 2px; }
+.icons-credit a:hover { color: var(--ui-text, #141414); }

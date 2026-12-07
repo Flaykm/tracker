@@ -47,7 +47,22 @@
     while ((n = w.nextNode())) list.push(n);
     for (var i = 0; i < list.length; i++) doText(list[i]);
   }
+  function credit() {
+    // Авторство иконок: бесплатная лицензия Icons8 требует видимую ссылку на icons8.com.
+    try { if (window.self !== window.top) return; } catch (e) { return; }
+    if (document.querySelector('.icons-credit')) return;
+    var d = document.createElement('div');
+    d.className = 'icons-credit no-ic';
+    d.appendChild(document.createTextNode('Иконки: '));
+    var a = document.createElement('a');
+    a.href = 'https://icons8.com'; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    a.textContent = 'Icons8 (icons8.com)';
+    d.appendChild(a);
+    d.appendChild(document.createTextNode(', стиль Pulsar Line'));
+    document.body.appendChild(d);
+  }
   function start() {
+    credit();
     walk(document.body);
     new MutationObserver(function (ms) {
       for (var i = 0; i < ms.length; i++) {
