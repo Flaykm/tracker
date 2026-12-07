@@ -11,7 +11,7 @@
 | `base.html` | Каркас страниц, `<title>`, `app.css`, CSRF, `task_modal_wide.css/js`, body/scripts blocks. | Родитель для login/settings/tracker; изменение влияет на весь UI. |
 | `login.html` | Форма входа и гостевое состояние. | POST login route; после входа переход к tracker/settings согласно permissions. |
 | `settings.html` | Настройки, справочники, сотрудники/банки и plugin management. | Подключает `settings.js`; backend маршруты `app.py` и plugins. Поле `departments.short_name` редактируется в контуре банков. |
-| `tracker.html` | Основная страница трекера: навигация, панели задач/календаря/Gantt/Plan2027/дашбордов/«Рейтинг и загрузка ТБ» (в шапке `#ratingMeta` и справа `#ratingTools` — путь/загрузка/«Обновить», заполняет rating.js; два графика и под ними «Таблица текущих проектов»: `.rp-top` с заголовком и `#ratingProjectsTools` — «Колонки» и масштаб, контейнер `#ratingProjects`; кнопка и панель выводятся, только если загружен plugin `rating`). | Подключает tracker JS в порядке boot → core → ui → task_card → tabs; получает CSRF/static_version. |
+| `tracker.html` | Основная страница трекера: навигация, панели задач/календаря/Gantt/Plan2027/дашбордов/«Рейтинг и загрузка ТБ» (в шапке `#ratingMeta` и у правого края `#ratingTools` — кнопки-значки «Загрузить»/«Обновить», заполняет rating.js; два графика и под ними «Таблица текущих проектов»: `.rp-top` с кнопкой-заголовком `#rpCollapse` (сворачивает таблицу, внутри `#rpCollapsedSum`) и `#ratingProjectsTools` — «Колонки» и масштаб, контейнер `#ratingProjects`; кнопка и панель выводятся, только если загружен plugin `rating`). | Подключает tracker JS в порядке boot → core → ui → task_card → tabs; получает CSRF/static_version. |
 
 ## Сквозной UI-запрос
 

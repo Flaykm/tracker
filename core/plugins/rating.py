@@ -50,6 +50,7 @@ MAX_UPLOAD = 10 * 1024 * 1024          # лимит загружаемого XLS
 MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в резервном разборе
 UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
 PROJECTS_SKIP_COLS = ('номер', 'дата обновления')  # столбцы листа проектов, которые не показываются
+ORDER_COL = 'Порядковый номер'           # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
 FORCE_MIN_GAP = 2.0                    # кнопка «Обновить»: не чаще одного перечитывания файла за 2 с
 _NS_M = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 _NS_R = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
@@ -175,7 +176,8 @@ def _rows_to_projects(rows):
     """Лист «Данные для расчета QlikSense» -> {'columns', 'rows', 'total', 'error'}.
     Первая непустая строка — заголовки. Столбец попадает в таблицу, если у него
     есть заголовок или хотя бы одно значение; полностью пустые строки пропускаются.
-    Столбцы из PROJECTS_SKIP_COLS («Номер», «Дата обновления») не отдаются."""
+    Столбцы из PROJECTS_SKIP_COLS («Номер», «Дата обновления») не отдаются; первым идёт
+    ORDER_COL — исходный порядковый номер строки на листе (если такого столбца на листе нет)."""
     rows = [tuple(r or ()) for r in rows]
     hdr_i = next((i for i, r in enumerate(rows) if any(_filled(v) for v in r)), None)
     if hdr_i is None:
@@ -192,12 +194,14 @@ def _rows_to_projects(rows):
     keep = [k for k, n in enumerate(names) if _norm(n) not in PROJECTS_SKIP_COLS]
     used, names = [used[k] for k in keep], [names[k] for k in keep]
     date_cols = [_norm(n).startswith('дата') for n in names]
+    add_no = _norm(ORDER_COL) not in [_norm(n) for n in names]
     out = []
-    for r in body:
+    for k, r in enumerate(body, 1):  # k — исходный порядковый номер строки на листе
         cells = [_cell(r[j] if j < len(r) else None, dc) for j, dc in zip(used, date_cols)]
         if any(c is not None for c in cells):
-            out.append(cells)
-    return {'columns': names, 'rows': out[:MAX_PROJECT_ROWS], 'total': len(out), 'error': ''}
+            out.append(([k] if add_no else []) + cells)
+    return {'columns': ([ORDER_COL] if add_no else []) + names, 'rows': out[:MAX_PROJECT_ROWS],
+            'total': len(out), 'error': ''}
 
 
 def _build(sheet_rows):
@@ -548,7 +552,7 @@ if (window.__trkRatingV1) return;
 window.__trkRatingV1 = true;
 
 var POLL_MS = 30000;
-var st = { data: null, quarter: '', qsKey: '', qdrag: null, version: '', timer: null, busy: false, again: false, uploading: false, refreshing: false };
+var st = { data: null, quarter: '', sel: '', earlierQ: '', model: null, qsKey: '', qdrag: null, version: '', timer: null, busy: false, again: false, uploading: false, refreshing: false };
 var MAX_UPLOAD = 10 * 1024 * 1024;
 
 function byId(id){ return document.getElementById(id); }
@@ -569,18 +573,23 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '@media (max-width:1100px){#panel-rating .rt-cols{grid-template-columns:1fr}}',
       '#panel-rating .rt-card-title{font-weight:700;color:var(--trk-text);margin-bottom:6px}',
       '#panel-rating .rt-head{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin-bottom:14px}',
-      '#panel-rating .rt-tools,#panel-rating .rt-admin{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}',
-      '#panel-rating .rt-admin[hidden]{display:none}',
-      '#panel-rating .rt-path{width:240px;max-width:100%;min-width:0;height:30px;box-sizing:border-box;background:var(--trk-input-bg);color:var(--trk-text);border:1px solid var(--trk-input-border);border-radius:8px;padding:4px 10px;font:inherit;font-size:12px}',
+      '#panel-rating .rt-tools{display:flex;align-items:center;gap:6px;margin-left:auto}',
+      '#panel-rating .rt-ibtn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;padding:0;box-sizing:border-box;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg);color:var(--trk-text);cursor:pointer}',
+      '#panel-rating .rt-ibtn[hidden]{display:none}',
+      '#panel-rating .rt-ibtn:hover{background:var(--trk-hover-row)}',
+      '#panel-rating .rt-ibtn:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
+      '#panel-rating .rt-ibtn[disabled]{opacity:.55;cursor:default}',
+      '#panel-rating .rt-ibtn.busy svg{animation:rtSpin .8s linear infinite}',
+      '@keyframes rtSpin{to{transform:rotate(360deg)}}',
+      '@media (prefers-reduced-motion:reduce){#panel-rating .rt-ibtn.busy svg{animation:none}}',
       '#panel-rating .rt-tbtn{display:inline-flex;align-items:center;gap:6px;height:30px;box-sizing:border-box;padding:0 12px;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg);color:var(--trk-text);font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}',
       '#panel-rating .rt-tbtn:hover{background:var(--trk-hover-row)}',
-      '#panel-rating .rt-tbtn:focus-visible,#panel-rating .rt-path:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
+      '#panel-rating .rt-tbtn:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
       '#panel-rating .rt-tbtn[disabled]{opacity:.55;cursor:default}',
       '#panel-rating .rt-tbtn.rt-primary{border-color:var(--trk-accent);color:var(--trk-accent)}',
-      '@media (max-width:600px){#panel-rating .rt-tools,#panel-rating .rt-admin{width:100%}#panel-rating .rt-path{flex:1 1 140px;width:auto}}',
       '#panel-rating .rt-qchart{display:flex;gap:16px;align-items:stretch}',
       '#panel-rating .rt-bars{flex:1 1 auto;min-width:0}',
-      '#panel-rating .rq-wrap{flex:none;width:104px;display:flex;flex-direction:column;padding-bottom:40px}',
+      '#panel-rating .rq-wrap{position:relative;flex:none;width:104px;display:flex;flex-direction:column;padding-bottom:40px}',
       '#panel-rating .rq-title{font-size:12px;font-weight:700;color:var(--trk-meta);text-align:right;margin-bottom:4px}',
       '#panel-rating .rq{position:relative;flex:1 1 auto;cursor:pointer;touch-action:none;outline:none;border-radius:10px}',
       '#panel-rating .rq:focus-visible{box-shadow:0 0 0 2px var(--trk-accent)}',
@@ -591,6 +600,22 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rq-stop i{flex:none;width:8px;height:8px;margin-right:7px;border-radius:50%;background:var(--trk-meta);opacity:.6}',
       '#panel-rating .rq-stop.on .rq-lab{color:var(--trk-text);font-weight:700}',
       '#panel-rating .rq-thumb{position:absolute;right:3px;width:16px;height:16px;box-sizing:border-box;border-radius:50%;background:#2e9e4f;border:2px solid var(--trk-card-bg);box-shadow:0 0 0 1px #2e9e4f;transform:translateY(-50%);transition:top .15s;pointer-events:none}',
+      '#panel-rating .rq-stop.rq-edge i{width:14px;height:8px;margin-right:4px;border-radius:3px}',
+      '#panel-rating .rq-thumb.rq-edge{right:0;width:22px;height:14px;border-radius:5px}',
+      '#panel-rating .rq-earlier{position:absolute;left:0;right:0;bottom:6px}',
+      '#panel-rating .rq-earlier[hidden]{display:none}',
+      '#panel-rating .rq-select{width:100%;height:28px;box-sizing:border-box;padding:0 4px;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg);color:var(--trk-text);font:inherit;font-size:12px;cursor:pointer}',
+      '#panel-rating .rq-select:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
+      '#panel-rating .rt-cap{font-size:12px;color:var(--trk-meta);margin-bottom:8px}',
+      '#panel-rating .rt-rank.rt-rank-w{width:auto;min-width:24px;padding:0 4px;box-sizing:border-box}',
+      '#panel-rating .rp-collapse{display:inline-flex;align-items:center;gap:8px;margin:-4px 0 -4px -6px;padding:4px 8px 4px 6px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}',
+      '#panel-rating .rp-collapse:hover{background:var(--trk-hover-row)}',
+      '#panel-rating .rp-collapse:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
+      '#panel-rating .rp-chev{flex:none;width:7px;height:7px;margin:0 3px 3px;border-right:2px solid var(--trk-meta);border-bottom:2px solid var(--trk-meta);transform:rotate(45deg);transition:transform .15s}',
+      '#panel-rating .rp-card.rp-collapsed .rp-chev{transform:rotate(-45deg);margin-bottom:0}',
+      '#panel-rating .rp-sum{font-size:12px;font-weight:400;color:var(--trk-meta)}',
+      '#panel-rating .rp-card.rp-collapsed #ratingProjects,#panel-rating .rp-card.rp-collapsed .rp-tools{display:none}',
+      '#panel-rating .rp-card.rp-collapsed .rp-top{margin-bottom:0}',
       '@media (max-width:520px){#panel-rating .rq-wrap{width:84px}#panel-rating .rq-lab{font-size:11px}#panel-rating .rt-qchart{gap:10px}}',
       '#panel-rating .rt-title{font-size:1.25rem;font-weight:700;color:var(--trk-text)}',
       '#panel-rating .rt-meta{font-size:12px;color:var(--trk-meta)}',
@@ -734,7 +759,7 @@ var CUT_LONG = 90;                             // прочие столбцы с
 var ZOOM = { min: 60, max: 150, step: 10 };
 function dict(){ return Object.create(null); }
 var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], rows: [],
-    sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, menu: null, drag: null };
+    sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, collapsed: false, menu: null, drag: null };
 
 function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
 (function loadPrefs(){
@@ -744,10 +769,11 @@ function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().
         if (Array.isArray(p.hidden)) p.hidden.forEach(function(x){ if (typeof x === 'string') proj.hidden[x] = true; });
         var z = +p.zoom;
         if (z >= ZOOM.min && z <= ZOOM.max) proj.zoom = z;
+        proj.collapsed = p.collapsed === true;
     } catch (e) {}
 })();
 function savePrefs(){
-    try { localStorage.setItem(LS_KEY, JSON.stringify({ order: proj.order, hidden: Object.keys(proj.hidden), zoom: proj.zoom })); } catch (e) {}
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ order: proj.order, hidden: Object.keys(proj.hidden), zoom: proj.zoom, collapsed: !!proj.collapsed })); } catch (e) {}
 }
 
 function cellKind(v){
@@ -806,7 +832,12 @@ function prepProjects(p){
     });
     proj.open = dict();
     var order = proj.order.filter(function(n){ return n in proj.idx; });
-    proj.cols.forEach(function(n){ if (order.indexOf(n) < 0) order.push(n); });
+    proj.cols.forEach(function(n, j){  // новый столбец встаёт за своим соседом слева из файла, а не в конец
+        if (order.indexOf(n) >= 0) return;
+        var at = 0;
+        for (var q = j - 1; q >= 0; q--) { var pos = order.indexOf(proj.cols[q]); if (pos >= 0) { at = pos + 1; break; } }
+        order.splice(at, 0, n);
+    });
     proj.order = order;
     if (!(proj.sort.name in proj.idx)) proj.sort = { name: '', dir: 0 };
     Object.keys(proj.filters).forEach(function(n){ if (!(n in proj.idx)) delete proj.filters[n]; });
@@ -903,10 +934,26 @@ function setZoom(z){
     var r = byId('rpZoom'); if (r && +r.value !== z) r.value = z;
     var v = byId('rpZoomVal'); if (v) v.textContent = z + '%';
 }
+/* сворачивание «Таблицы текущих проектов»: шапка остаётся, таблица и её инструменты скрываются */
+function applyCollapse(){
+    var b = byId('rpCollapse'), card = b && b.closest('.rp-card');
+    if (!card) return;
+    card.classList.toggle('rp-collapsed', !!proj.collapsed);
+    b.setAttribute('aria-expanded', proj.collapsed ? 'false' : 'true');
+    b.title = proj.collapsed ? 'Развернуть таблицу' : 'Свернуть таблицу';
+    var s = byId('rpCollapsedSum'), n = proj.rows.length;
+    if (s) { s.textContent = n ? 'строк: ' + n : ''; s.hidden = !proj.collapsed || !n; }
+}
+function toggleCollapse(){
+    proj.collapsed = !proj.collapsed;
+    if (proj.collapsed) { closePop(false); hideTip(); }
+    savePrefs(); applyCollapse();
+}
 function renderProjects(){
     var box = byId('ratingProjects');
     if (!box) return;
     renderProjTools();
+    applyCollapse();
     box.style.setProperty('--rp-z', String(proj.zoom / 100));
     var d = st.data, msg = '';
     var p = d && d.projects;
@@ -936,6 +983,7 @@ function refreshProjects(){
     var m = byId('ratingProjectsMeta'); if (m) m.innerHTML = projMetaHtml(list.length);
     sc.scrollTop = top; sc.scrollLeft = left;
     updateColsBadge();
+    applyCollapse();
 }
 
 /* ---- всплывающие окна таблицы: меню столбца и выбор колонок ---- */
@@ -1294,39 +1342,93 @@ document.addEventListener('drop', function(e){
 });
 document.addEventListener('dragend', function(){ if (proj.drag) { proj.drag = null; clearDropMarks(); } });
 
-function quarterSlider(qs){
-    var n = qs.length;
-    return '<div class="rq-title" id="ratingQTitle">Квартал</div>' +
+/* ---- ползунок кварталов: «Итог за год», кварталы текущего и прошлого года, «Ранее» ----
+   Текущий год — год последнего квартала с баллами (в листе новые кварталы левее). */
+var YEAR_KEY = '\u0001year', EARLIER_KEY = '\u0001earlier';
+function qYear(q){ var m = /(?:^|\D)(\d{4})(?!\d)/.exec(String(q)); return m ? +m[1] : null; }
+function isNum(v){ return typeof v === 'number' && isFinite(v); }
+function hasScores(qi){ return ((st.data && st.data.rows) || []).some(function(r){ return isNum(r.values[qi]); }); }
+function sliderModel(){
+    var qs = (st.data && st.data.quarters) || [], latest = -1, i;
+    for (i = 0; i < qs.length; i++) if (hasScores(i)) { latest = i; break; }
+    var year = latest >= 0 ? qYear(qs[latest]) : null;
+    var recent = [], earlier = [], yearQs = [];
+    qs.forEach(function(q, j){
+        var y = qYear(q);
+        if (year != null && y != null && y < year - 1) earlier.push(j); else recent.push(j);
+        if (year != null && y === year && hasScores(j)) yearQs.push(j);
+    });
+    var stops = [];
+    if (yearQs.length) stops.push({ key: YEAR_KEY, label: 'Итог за год', edge: true });
+    recent.forEach(function(j){ stops.push({ key: qs[j], label: qs[j] }); });
+    if (earlier.length) stops.push({ key: EARLIER_KEY, label: 'Ранее', edge: true });
+    return { qs: qs, latest: latest, year: year, yearQs: yearQs, earlier: earlier, stops: stops };
+}
+function stopIndex(m){
+    for (var i = 0; i < m.stops.length; i++) if (m.stops[i].key === st.sel) return i;
+    return 0;
+}
+function applySel(m){  // st.quarter — квартал, баллы которого рисует график ('' — «Итог за год»)
+    if (!m.stops.some(function(s){ return s.key === st.sel; }))  // по умолчанию — последний квартал с баллами
+        st.sel = m.latest >= 0 ? m.qs[m.latest] : (m.stops[0] ? m.stops[0].key : '');
+    if (st.sel === EARLIER_KEY) {
+        var names = m.earlier.map(function(j){ return m.qs[j]; });
+        if (names.indexOf(st.earlierQ) < 0) st.earlierQ = names[0];
+        st.quarter = st.earlierQ;
+    } else st.quarter = st.sel === YEAR_KEY ? '' : st.sel;
+}
+function quarterSlider(m){
+    var n = m.stops.length;
+    var html = '<div class="rq-title" id="ratingQTitle">Квартал</div>' +
         '<div class="rq" id="ratingQuarter" role="slider" tabindex="0" aria-labelledby="ratingQTitle" aria-orientation="vertical"' +
         ' aria-valuemin="0" aria-valuemax="' + (n - 1) + '" style="min-height:' + Math.max(200, n * 24) + 'px">' +
         '<div class="rq-area"><div class="rq-rail"></div>' +
-        qs.map(function(q, i){
-            return '<span class="rq-stop" data-i="' + i + '" style="top:' + (n > 1 ? i / (n - 1) * 100 : 50) + '%">' +
-                '<span class="rq-lab">' + esc(q) + '</span><i></i></span>';
+        m.stops.map(function(s, i){
+            return '<span class="rq-stop' + (s.edge ? ' rq-edge' : '') + '" data-i="' + i + '" style="top:' + (n > 1 ? i / (n - 1) * 100 : 50) + '%">' +
+                '<span class="rq-lab">' + esc(s.label) + '</span><i></i></span>';
         }).join('') + '<span class="rq-thumb"></span></div></div>';
+    if (m.earlier.length) html += '<div class="rq-earlier" id="ratingEarlierWrap" hidden>' +
+        '<select class="rq-select" id="ratingEarlier" aria-label="Квартал раньше ' + esc(m.year - 1) + ' года" title="Квартал раньше ' + esc(m.year - 1) + ' года">' +
+        m.earlier.map(function(j){ return '<option value="' + esc(m.qs[j]) + '">' + esc(m.qs[j]) + '</option>'; }).join('') +
+        '</select></div>';
+    return html;
+}
+function stopText(m){
+    if (st.sel === YEAR_KEY) return 'Итог за ' + m.year + ' год';
+    if (st.sel === EARLIER_KEY) return 'Ранее: ' + st.earlierQ;
+    return st.sel;
 }
 function syncSlider(){
-    var s = byId('ratingQuarter'), qs = (st.data && st.data.quarters) || [];
-    if (!s || !qs.length) return;
-    var n = qs.length, qi = Math.max(0, qs.indexOf(st.quarter));
-    s.setAttribute('aria-valuenow', String(n - 1 - qi));  // вверх = более новый квартал
-    s.setAttribute('aria-valuetext', qs[qi]);
+    var s = byId('ratingQuarter'), m = st.model;
+    if (!s || !m || !m.stops.length) return;
+    var n = m.stops.length, si = stopIndex(m);
+    s.setAttribute('aria-valuenow', String(n - 1 - si));  // вверх = более новый квартал
+    s.setAttribute('aria-valuetext', stopText(m));
     var th = s.querySelector('.rq-thumb');
-    if (th) th.style.top = (n > 1 ? qi / (n - 1) * 100 : 50) + '%';
+    if (th) { th.style.top = (n > 1 ? si / (n - 1) * 100 : 50) + '%'; th.classList.toggle('rq-edge', !!m.stops[si].edge); }
     Array.prototype.forEach.call(s.querySelectorAll('.rq-stop'), function(el){
-        el.classList.toggle('on', +el.getAttribute('data-i') === qi);
+        el.classList.toggle('on', +el.getAttribute('data-i') === si);
     });
+    var w = byId('ratingEarlierWrap'), sel = byId('ratingEarlier');
+    if (w) w.hidden = st.sel !== EARLIER_KEY;
+    if (sel && st.earlierQ && sel.value !== st.earlierQ) sel.value = st.earlierQ;
 }
-function setQuarterIdx(i){
-    var qs = (st.data && st.data.quarters) || [];
-    if (!qs.length) return;
-    i = Math.max(0, Math.min(qs.length - 1, i));
-    if (qs[i] === st.quarter) return;
-    st.quarter = qs[i];
-    syncSlider(); renderBars();
+function setStop(i){
+    var m = st.model;
+    if (!m || !m.stops.length) return;
+    i = Math.max(0, Math.min(m.stops.length - 1, i));
+    if (m.stops[i].key === st.sel) return;
+    st.sel = m.stops[i].key;
+    applySel(m); syncSlider(); renderBars();
+}
+function pickEarlier(q){
+    var m = st.model;
+    if (!m) return;
+    st.earlierQ = q; st.sel = EARLIER_KEY;
+    applySel(m); syncSlider(); renderBars();
 }
 function quarterAt(s, y){
-    var n = ((st.data && st.data.quarters) || []).length, a = s.querySelector('.rq-area').getBoundingClientRect();
+    var n = st.model ? st.model.stops.length : 0, a = s.querySelector('.rq-area').getBoundingClientRect();
     if (n < 2 || !a.height) return 0;
     return Math.round(Math.max(0, Math.min(1, (y - a.top) / a.height)) * (n - 1));
 }
@@ -1337,26 +1439,26 @@ document.addEventListener('pointerdown', function(e){
     s.focus({ preventScroll: true });
     st.qdrag = e.pointerId;
     try { s.setPointerCapture(e.pointerId); } catch (x) {}
-    setQuarterIdx(quarterAt(s, e.clientY));
+    setStop(quarterAt(s, e.clientY));
 });
 document.addEventListener('pointermove', function(e){
     if (st.qdrag == null || e.pointerId !== st.qdrag) return;
     var s = byId('ratingQuarter');
-    if (s) setQuarterIdx(quarterAt(s, e.clientY));
+    if (s) setStop(quarterAt(s, e.clientY));
 });
 ['pointerup', 'pointercancel'].forEach(function(type){
     document.addEventListener(type, function(e){ if (e.pointerId === st.qdrag) st.qdrag = null; });
 });
 document.addEventListener('keydown', function(e){
-    if (!e.target || e.target.id !== 'ratingQuarter') return;
-    var qs = (st.data && st.data.quarters) || [], qi = qs.indexOf(st.quarter), to = null;
-    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') to = qi - 1;
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') to = qi + 1;
+    if (!e.target || e.target.id !== 'ratingQuarter' || !st.model) return;
+    var si = stopIndex(st.model), to = null;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') to = si - 1;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') to = si + 1;
     else if (e.key === 'Home') to = 0;
-    else if (e.key === 'End') to = qs.length - 1;
+    else if (e.key === 'End') to = st.model.stops.length - 1;
     if (to == null) return;
     e.preventDefault();
-    setQuarterIdx(to);
+    setStop(to);
 });
 
 function renderChart(){
@@ -1366,24 +1468,22 @@ function renderChart(){
     if (!d) msg = '<div class="rt-empty">Загрузка…</div>';
     else if (d.file_error) msg = '<div class="rt-empty rt-error">' + esc(d.file_error) + '</div>';
     else if (!qs.length) msg = '<div class="rt-empty">В таблице нет кварталов</div>';
-    if (msg) { box.innerHTML = msg; st.qsKey = ''; return; }
-    if (qs.indexOf(st.quarter) < 0) st.quarter = qs[0];
-    var key = qs.join('\u0001');
+    if (msg) { box.innerHTML = msg; st.qsKey = ''; st.model = null; return; }
+    var m = sliderModel();
+    st.model = m;
+    applySel(m);
+    var key = m.stops.map(function(s){ return s.key; }).join('\u0002') + '\u0003' + m.earlier.map(function(j){ return qs[j]; }).join('\u0002');
     if (st.qsKey !== key || !byId('ratingQuarter') || !byId('ratingBars')) {
-        box.innerHTML = '<div class="rt-qchart"><div class="rq-wrap">' + quarterSlider(qs) + '</div>' +
+        box.innerHTML = '<div class="rt-qchart"><div class="rq-wrap">' + quarterSlider(m) + '</div>' +
             '<div class="rt-bars" id="ratingBars"></div></div>';
         st.qsKey = key;
     }
     syncSlider();
     renderBars();
 }
-function renderBars(){
-    var box = byId('ratingBars'), d = st.data;
-    if (!box || !d) return;
-    var qs = d.quarters || [];
-    var qi = qs.indexOf(st.quarter);
-    var rows = (d.rows || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
-        .filter(function(r){ return typeof r.v === 'number' && isFinite(r.v); })
+function quarterRanks(qi){
+    var rows = ((st.data && st.data.rows) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
+        .filter(function(r){ return isNum(r.v); })
         .sort(function(a, b){ return b.v - a.v || a.bank.localeCompare(b.bank, 'ru'); });
     var prevKey = null, rank = 0;
     rows.forEach(function(r, i){  // место: одинаковые баллы (до 3 знаков) делят место
@@ -1391,24 +1491,59 @@ function renderBars(){
         if (k !== prevKey) { rank = i + 1; prevKey = k; }
         r.rank = rank;
     });
-    var max = rows.length ? Math.max(0, rows[0].v) : 0;
+    return rows;
+}
+/* «Итог за год»: сумма мест банка за кварталы года, где есть баллы; меньше сумма — выше место.
+   Одинаковая сумма — всем среднее арифметическое занятых позиций (2-я и 3-я -> 2,5). */
+function yearRows(m){
+    var by = dict(), rows = [];
+    m.yearQs.forEach(function(qi){
+        quarterRanks(qi).forEach(function(r){
+            var b = by[r.bank];
+            if (!b) { b = by[r.bank] = { bank: r.bank, v: 0, n: 0 }; rows.push(b); }
+            b.v += r.rank; b.n++;
+        });
+    });
+    rows.sort(function(a, b){ return a.v - b.v || a.bank.localeCompare(b.bank, 'ru'); });
+    for (var i = 0; i < rows.length;) {
+        var j = i;
+        while (j + 1 < rows.length && rows[j + 1].v === rows[i].v) j++;
+        for (var k = i; k <= j; k++) rows[k].rank = (i + j) / 2 + 1;
+        i = j + 1;
+    }
+    return rows;
+}
+function fmtPlace(p){ return String(p).replace('.', ','); }
+function renderBars(){
+    var box = byId('ratingBars'), d = st.data, m = st.model;
+    if (!box || !d || !m) return;
+    var yearMode = st.sel === YEAR_KEY, nq = m.yearQs.length;
+    var rows = yearMode ? yearRows(m) : quarterRanks((d.quarters || []).indexOf(st.quarter));
+    var max = 0;
+    rows.forEach(function(r){ if (r.v > max) max = r.v; });
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
     var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
     var grid = ticks.slice(1).map(function(t){ return '<div class="rt-grid" style="left:' + (t / top * 100) + '%"></div>'; }).join('');
-    var html = '<div class="rt-chart">';
-    html += '<div class="rt-ylabel">Банк</div><div></div>';
-    if (!rows.length) html += '<div></div><div class="rt-empty">Нет баллов за выбранный квартал</div>';
+    var html = '';
+    if (yearMode) html += '<div class="rt-cap">Итог за ' + esc(m.year) + ' год: сумма мест за кварталы ' +
+        esc(m.yearQs.map(function(qi){ return m.qs[qi]; }).reverse().join(', ')) + '. Чем меньше сумма, тем выше ТБ.</div>';
+    html += '<div class="rt-chart">';
+    html += '<div class="rt-ylabel">' + (yearMode ? 'ТБ' : 'Банк') + '</div><div></div>';
+    if (!rows.length) html += '<div></div><div class="rt-empty">' + (yearMode ? 'Нет баллов за ' + esc(m.year) + ' год' : 'Нет баллов за выбранный квартал') + '</div>';
     rows.forEach(function(r){
-        var w = Math.max(0, r.v) / top * 100;
+        var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), wide = place.length > 2;
+        var tipText = yearMode
+            ? place + ' место · ' + r.bank + ': сумма мест ' + r.v + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '')
+            : place + ' место · ' + r.bank + ': ' + fmt(r.v);
         html += '<div class="rt-bank">' + esc(r.bank) + '</div>' +
-            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(r.rank + ' место · ' + r.bank + ': ' + fmt(r.v)) + '">' +
-            '<span class="rt-rank">' + r.rank + '</span></div>' +
-            '<span class="rt-val" style="left:max(24px, ' + w + '%)">' + fmt(r.v) + '</span></div>';
+            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' +
+            '<span class="rt-rank' + (wide ? ' rt-rank-w' : '') + '">' + esc(place) + '</span></div>' +
+            '<span class="rt-val" style="left:max(' + (wide ? 34 : 24) + 'px, ' + w + '%)">' + (yearMode ? esc(String(r.v)) : fmt(r.v)) + '</span></div>';
     });
     html += '<div></div><div class="rt-axis">' + ticks.map(function(t){
         return '<span class="rt-tick" style="left:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
     }).join('') + '</div>';
-    html += '<div></div><div class="rt-axis-label">Количество баллов</div>';
+    html += '<div></div><div class="rt-axis-label">' + (yearMode ? 'Сумма рангов' : 'Количество баллов') + '</div>';
     html += '</div>';
     box.innerHTML = html;
 }
@@ -1458,31 +1593,21 @@ function renderLoad(){
     box.innerHTML = html;
 }
 
+var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';
+var ICON_REFRESH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 function renderMeta(){
     var m = byId('ratingMeta');
     if (m) m.textContent = st.data && st.data.updated_at ? 'Файл обновлён: ' + st.data.updated_at : '';
     var tools = byId('ratingTools');
     if (!tools) return;
-    if (!byId('ratingRefresh')) {
-        tools.innerHTML = '<div class="rt-admin" id="ratingAdmin" hidden></div>' +
-            '<button type="button" class="rt-tbtn" id="ratingRefresh" title="Перечитать файл таблицы и обновить графики и таблицу">⟳ Обновить</button>';
+    if (!byId('ratingRefresh')) {  // справа в шапке: квадратные кнопки-значки, подпись — в title/aria-label
+        tools.innerHTML = '<button type="button" class="rt-ibtn" id="ratingUploadOpen" hidden aria-label="Загрузить файл таблицы">' + ICON_UPLOAD + '</button>' +
+            '<button type="button" class="rt-ibtn" id="ratingRefresh" aria-label="Обновить данные из файла" title="Обновить: перечитать файл таблицы, графики и таблицу">' + ICON_REFRESH + '</button>';
     }
-    var a = byId('ratingAdmin'), d = st.data;
-    if (!a) return;
-    if (!d || !d.can_edit_path) { a.hidden = true; a.innerHTML = ''; return; }
-    a.hidden = false;
-    var inp = byId('ratingPathInput');
-    if (!inp) {
-        a.innerHTML = '<input type="text" class="rt-path" id="ratingPathInput" autocomplete="off" spellcheck="false"' +
-            ' placeholder="Путь к файлу таблицы" aria-label="Путь к файлу таблицы">' +
-            '<button type="button" class="rt-tbtn" id="ratingPathSave" title="Сохранить путь к файлу">Сохранить</button>' +
-            '<button type="button" class="rt-tbtn" id="ratingUploadOpen" title="Загрузить файл .xlsx с компьютера">📂 Загрузить…</button>';
-        inp = byId('ratingPathInput');
-        inp.value = d.path || '';
-    } else if (document.activeElement !== inp && !inp.dataset.dirty) {
-        inp.value = d.path || '';
-    }
-    inp.title = 'Сейчас читается: ' + (d.resolved_path || '—') + '\nЛисты «Рейтинг QlikSense», «Вовлечённость и загрузка ТБ.ПР» и «Данные для расчета QlikSense». Относительный путь считается от папки core.';
+    var up = byId('ratingUploadOpen'), d = st.data;
+    if (!up) return;
+    up.hidden = !(d && d.can_edit_path);  // загрузка — только admin
+    up.title = 'Загрузить файл .xlsx с компьютера' + (d && d.resolved_path ? '\nСейчас читается: ' + d.resolved_path : '');
 }
 
 function applyData(d, force){
@@ -1520,7 +1645,7 @@ function refreshNow(){
     if (st.refreshing) return;
     st.refreshing = true;
     var b = byId('ratingRefresh');
-    if (b) { b.disabled = true; b.textContent = '⟳ Обновление…'; }
+    if (b) { b.disabled = true; b.classList.add('busy'); b.setAttribute('aria-busy', 'true'); }
     fetch('/api/plugins/rating/data?refresh=1', { credentials: 'same-origin', cache: 'no-store' })
         .then(function(r){ return r.json(); })
         .then(function(d){
@@ -1532,7 +1657,7 @@ function refreshNow(){
         .then(function(){
             st.refreshing = false;
             var b2 = byId('ratingRefresh');
-            if (b2) { b2.disabled = false; b2.textContent = '⟳ Обновить'; }
+            if (b2) { b2.disabled = false; b2.classList.remove('busy'); b2.removeAttribute('aria-busy'); }
         });
 }
 
@@ -1584,8 +1709,6 @@ function uploadFile(file){
         .then(function(r){
             if (!r.success) throw new Error(r.error || 'Ошибка');
             st.uploading = false;
-            var inp = byId('ratingPathInput');
-            if (inp) { delete inp.dataset.dirty; inp.value = r.path || ''; }
             if (window.trkNotify) window.trkNotify('✅ Файл «' + r.file + '» загружен: банков ' + r.banks + ', кварталов ' + r.quarters, 'success');
             closeUpload();
             load(true);
@@ -1657,25 +1780,10 @@ document.addEventListener('click', function(e){
     if (e.target.closest('#ratingRefresh')) { refreshNow(); return; }
     if (e.target.closest('#ratingUploadOpen')) { openUpload(); return; }
     if (e.target.closest('#ratingUploadClose') || (e.target.id === 'ratingUploadModal')) { closeUpload(); return; }
-    if (e.target.closest('#ratingPathSave')) {
-        var inp = byId('ratingPathInput');
-        var path = inp ? inp.value.trim() : '';
-        if (!path) { if (window.trkNotify) window.trkNotify('❌ Укажите путь к файлу', 'error'); return; }
-        window.trkApiJson('/api/plugins/rating/path', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ path: path })
-        }).then(function(r){
-            if (!r.success) throw new Error(r.error || 'Ошибка');
-            if (inp) delete inp.dataset.dirty;
-            if (window.trkNotify) window.trkNotify('✅ Путь сохранён: банков ' + r.banks + ', кварталов ' + r.quarters, 'success');
-            load(true);
-        }).catch(function(err){ if (window.trkNotify) window.trkNotify('❌ ' + (err.message || err), 'error'); });
-    }
-});
-document.addEventListener('input', function(e){ if (e.target && e.target.id === 'ratingPathInput') e.target.dataset.dirty = '1'; });
-document.addEventListener('keydown', function(e){
-    if (e.key === 'Enter' && e.target && e.target.id === 'ratingPathInput') { e.preventDefault(); var b = byId('ratingPathSave'); if (b) b.click(); }
+    if (e.target.closest('#rpCollapse')) { toggleCollapse(); return; }
 });
 document.addEventListener('change', function(e){
+    if (e.target && e.target.id === 'ratingEarlier') { pickEarlier(e.target.value); return; }
     if (e.target && e.target.id === 'ratingFileInput' && e.target.files && e.target.files[0]) uploadFile(e.target.files[0]);
 });
 document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'visible' && isActive()) load(false); });
