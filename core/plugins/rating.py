@@ -17,7 +17,8 @@
 Файл перечитывается при изменении mtime/size, а также по кнопке «Обновить»
 (/data?refresh=1, мимо кеша); frontend опрашивает API, пока вкладка открыта. Разметка вкладки — в tracker.html.
 Режим редактирования таблицы проектов (кнопка-карандаш, только admin): POST /cells пишет
-правки прямо в XLSX (openpyxl, атомарная замена файла, копия прежней версии — *.before_edit.xlsx),
+правки прямо в XLSX (openpyxl, атомарная замена файла, копия прежней версии — *.before_edit.xlsx;
+если файл открыт в Excel, ошибка говорит об этом прямо — _write_error),
 после чего клиент перерисовывает оба графика и таблицу из перечитанного файла.
 """
 __version__ = '1.4'
@@ -53,7 +54,7 @@ MAX_UPLOAD = 10 * 1024 * 1024          # лимит загружаемого XLS
 MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в резервном разборе
 UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
 PROJECTS_SKIP_COLS = ('номер', 'дата обновления')  # столбцы листа проектов, которые не показываются
-ORDER_COL = 'Порядковый номер'           # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
+ORDER_COL = '№'                          # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
 EDIT_MAX_CELLS = 500                   # правок за один запрос /cells
 EDIT_MAX_LEN = 32000                   # символов в одной ячейке (лимит Excel — 32767)
 RE_EDIT_NUM = re.compile(r'^[+-]?\d+(?:[.,]\d+)?$')
@@ -453,6 +454,39 @@ def _edit_value(raw, old, date_col):
     return t
 
 
+def _file_busy(ex):
+    """Файл занят другой программой: Windows не даёт перезаписать файл, открытый в Excel
+    (PermissionError / WinError 5, 32, 33)."""
+    return isinstance(ex, PermissionError) or getattr(ex, 'winerror', None) in (5, 32, 33)
+
+
+def _excel_owner_file(path):
+    """Пока книга открыта, Excel держит рядом служебный файл «~$имя» (у длинных имён первые
+    два символа заменяются на «~$»)."""
+    for name in ('~$' + path.name, '~$' + path.name[2:]):
+        try:
+            if path.with_name(name).exists():
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _write_error(stage, ex, resolved, backup):
+    """Текст ошибки записи для UI: если файл открыт в Excel, так и пишем."""
+    if stage == 'replace' and _file_busy(ex) and not _excel_owner_file(resolved) and not os.access(str(resolved), os.W_OK):
+        return 'Файл «%s» доступен только для чтения, правки не сохранены' % resolved.name
+    if stage == 'replace' and (_file_busy(ex) or _excel_owner_file(resolved)):
+        return ('Файл «%s» открыт в Excel или другой программе, поэтому записать правки нельзя. '
+                'Закройте файл и нажмите «Сохранить» ещё раз, правки не потеряны' % resolved.name)
+    if stage == 'backup' and _file_busy(ex):
+        return ('Резервная копия «%s» открыта в Excel или другой программе. '
+                'Закройте её и нажмите «Сохранить» ещё раз, правки не потеряны' % backup.name)
+    if _file_busy(ex):
+        return 'Нет прав на запись в папку «%s», правки не сохранены' % resolved.parent
+    return 'Не удалось записать файл таблицы: %s' % (ex.strerror or ex)
+
+
 def _save_cells(resolved, version, edits):
     """Пишет правки в лист проектов XLSX. edits: [{'k', 'j', 'name', 'value'}] —
     k = порядковый номер строки, j = индекс столбца в ответе /data, name — его заголовок.
@@ -519,17 +553,20 @@ def _save_cells(resolved, version, edits):
         _parse(new_raw)  # книга после правки должна читаться так же, как исходная
         backup = resolved.with_name(resolved.stem + '.before_edit' + resolved.suffix)
         tmp = resolved.with_name('.rating_' + secrets.token_hex(6) + '.tmp')
+        stage = 'backup'
         try:
             backup.write_bytes(raw)
+            stage = 'tmp'
             tmp.write_bytes(new_raw)
+            stage = 'replace'
             os.replace(str(tmp), str(resolved))
         except OSError as ex:
-            print('[rating] save cells: ' + str(ex))
+            print('[rating] save cells (%s): %s' % (stage, ex))
             try:
                 tmp.unlink()
             except OSError:
                 pass
-            raise ValueError('Не удалось записать файл таблицы (возможно, он открыт в Excel)')
+            raise ValueError(_write_error(stage, ex, resolved, backup))
         with _LOCK:
             _CACHE['key'] = None
         return changed
@@ -772,7 +809,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-title{font-size:1.25rem;font-weight:700;color:var(--trk-text)}',
       '#panel-rating .rt-meta{font-size:12px;color:var(--trk-meta)}',
       '#panel-rating .rt-card{background:var(--trk-card-bg);border:1px solid var(--trk-card-border);border-radius:var(--trk-radius,16px);padding:18px 22px}',
-      '#panel-rating .rt-chart{display:grid;grid-template-columns:max-content 1fr;column-gap:12px;row-gap:6px;align-items:center}',
+      '#panel-rating .rt-chart{display:grid;grid-template-columns:max-content 1fr;column-gap:12px;row-gap:6px;align-items:center;padding-right:14px}',
       '#panel-rating .rt-bank{font-weight:600;color:var(--trk-text);text-align:right;white-space:nowrap;font-size:13px}',
       '#panel-rating .rt-track{position:relative;height:24px;border-left:1px solid var(--trk-meta)}',
       '#panel-rating .rt-grid{position:absolute;top:-3px;bottom:-3px;width:0;border-left:1px dashed var(--trk-card-border)}',
@@ -782,7 +819,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-bank .rt-rank-in.rt-rank-w{width:34px}',
       '#panel-rating .rt-bank .rt-rank-in.rt-rank-top{background:#f5d76e;color:#1b1b1b}',
       '#panel-rating .ry-bar{display:flex;background:none;overflow:hidden;min-width:0}',
-      '#panel-rating .ry-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;overflow:hidden;white-space:nowrap;box-shadow:inset -1px 0 0 rgba(0,0,0,.18)}',
+      '#panel-rating .ry-seg{min-width:28px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;box-shadow:inset -1px 0 0 rgba(0,0,0,.18)}',
       '#panel-rating .ry-seg:last-child{box-shadow:none}',
       '#panel-rating .ry-q0{background:#9ad5ae;color:#0c2a16}',
       '#panel-rating .ry-q1{background:#5dbb7c;color:#0c2a16}',
@@ -994,7 +1031,7 @@ function prepProjects(p){
         var best = ['number', 'date', 'season'].sort(function(a, b){ return cnt[b] - cnt[a]; })[0];
         proj.cutW[j] = CUT_WORDS[norm(raw[j])] || 0;
         proj.cut[j] = proj.cutW[j] ? 0 : (maxLen > 120 ? CUT_LONG : 0);
-        proj.width[j] = norm(raw[j]) === 'порядковый номер' ? 0 :
+        proj.width[j] = norm(raw[j]) === '№' ? 0 :
             (proj.cut[j] || proj.cutW[j]) ? 3 : (maxLen > 8 || String(raw[j]).length > 12) ? 2 : 1;
         return (n && cnt[best] * 2 >= n) ? best : 'text';
     });
@@ -1108,7 +1145,7 @@ function renderProjTools(){
         '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
         '<div class="rp-zoom"><label for="rpZoom">Масштаб</label>' +
-        '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" value="' + proj.zoom + '">' +
+        '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="10" value="' + proj.zoom + '">' +
         '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>';
     syncEditUi();
 }
@@ -1121,7 +1158,8 @@ function syncEditUi(){
     b.classList.toggle('on', proj.edit);
     b.setAttribute('aria-pressed', proj.edit ? 'true' : 'false');
     b.title = proj.edit ? 'Выйти из режима редактирования' : 'Режим редактирования: правки сохраняются в файл таблицы';
-    var n = Object.keys(proj.pend).length;
+    var n = Object.keys(proj.pend).length, e = proj.ed;
+    if (e && !((e.i + ':' + e.j) in proj.pend) && e.ta.value.replace(/\r\n?/g, '\n').trim() !== String(proj.rows[e.i].text[e.j]).trim()) n++;  // открытая ячейка уже изменена
     sv.hidden = !proj.edit;
     sv.disabled = !n || proj.saving;
     sv.textContent = proj.saving ? 'Сохранение…' : 'Сохранить' + (n ? ' (' + n + ')' : '');
@@ -1222,6 +1260,7 @@ function openEditor(td){
     var ta = td.querySelector('textarea');
     ta.value = val;
     proj.ed = { td: td, i: i, j: j, ta: ta };
+    ta.addEventListener('input', syncEditUi);
     ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 function commitEditor(cancel){  // поле ввода -> правка в proj.pend (или отмена), ячейка снова текстом
@@ -1658,6 +1697,7 @@ function sliderModel(){
     var recent = [], earlier = [], yearQs = [];
     qs.forEach(function(q, j){
         var y = qYear(q);
+        if (year != null && y != null && y > year) return;  // кварталы новее последнего с баллами (пустые) не показываем
         if (year != null && y != null && y < year - 1) earlier.push(j); else recent.push(j);
         if (year != null && y === year && hasScores(j)) yearQs.push(j);
     });
@@ -1788,12 +1828,14 @@ function quarterRanks(qi){
     var rows = ((st.data && st.data.rows) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
         .filter(function(r){ return isNum(r.v); })
         .sort(function(a, b){ return b.v - a.v || a.bank.localeCompare(b.bank, 'ru'); });
-    var prevKey = null, rank = 0;
-    rows.forEach(function(r, i){  // место: одинаковые баллы (до 3 знаков) делят место
-        var k = Math.round(r.v * 1000);
-        if (k !== prevKey) { rank = i + 1; prevKey = k; }
-        r.rank = rank;
-    });
+    // место: одинаковые баллы (до 3 знаков) — всем среднее арифметическое занятых позиций (2-я и 3-я -> 2,5);
+    // pos — первая позиция группы: по ней подсвечиваются первые пять
+    for (var i = 0; i < rows.length;) {
+        var j = i, k = Math.round(rows[i].v * 1000);
+        while (j + 1 < rows.length && Math.round(rows[j + 1].v * 1000) === k) j++;
+        for (var n = i; n <= j; n++) { rows[n].rank = (i + j) / 2 + 1; rows[n].pos = i + 1; }
+        i = j + 1;
+    }
     return rows;
 }
 /* «Итог за год»: сумма мест банка за кварталы года, где есть баллы; меньше сумма — выше место.
@@ -1811,11 +1853,12 @@ function yearRows(m){
     for (var i = 0; i < rows.length;) {
         var j = i;
         while (j + 1 < rows.length && rows[j + 1].v === rows[i].v) j++;
-        for (var k = i; k <= j; k++) rows[k].rank = (i + j) / 2 + 1;
+        for (var k = i; k <= j; k++) { rows[k].rank = (i + j) / 2 + 1; rows[k].pos = i + 1; }
         i = j + 1;
     }
     return rows;
 }
+var SEG_MIN = 28;  // «Итог года»: ширина части столбца не меньше 28 px — место «1» не сжимается
 function fmtPlace(p){ return String(p).replace('.', ','); }
 function renderBars(){
     var box = byId('ratingBars'), d = st.data, m = st.model;
@@ -1832,16 +1875,16 @@ function renderBars(){
     html += '<div class="rt-ylabel">Банк</div><div></div>';
     if (!rows.length) html += '<div></div><div class="rt-empty">' + (yearMode ? 'Нет баллов за ' + esc(m.year) + ' год' : 'Нет баллов за выбранный квартал') + '</div>';
     if (yearMode) rows.forEach(function(r){
-        var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank);
+        var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), minW = r.n * SEG_MIN;
         var segs = qOrder.map(function(qi, qn){
             var p = r.parts[qi];
             if (p == null) return '';
-            return '<div class="ry-seg ry-q' + qn + '" style="width:' + (p / r.v * 100) + '%" title="' + esc(m.qs[qi] + ': ' + fmtPlace(p) + ' место') + '">' + esc(fmtPlace(p)) + '</div>';
+            return '<div class="ry-seg ry-q' + qn + '" style="flex:' + p + ' 1 0px" title="' + esc(m.qs[qi] + ': ' + fmtPlace(p) + ' место') + '">' + esc(fmtPlace(p)) + '</div>';
         }).join('');
         var tipText = place + ' место · ' + r.bank + ': сумма мест ' + fmtPlace(r.v) + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '');
-        html += '<div class="rt-bank">' + esc(r.bank) + '<span class="rt-rank rt-rank-in' + (place.length > 2 ? ' rt-rank-w' : '') + (r.rank <= 5 ? ' rt-rank-top' : '') + '" title="' + esc(place + ' место за год') + '">' + esc(place) + '</span></div>' +
-            '<div class="rt-track">' + grid + '<div class="rt-bar ry-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' + segs + '</div>' +
-            '<span class="ry-sum" style="left:' + w + '%" title="' + esc(tipText) + '">' + esc(fmtPlace(r.v)) + '</span></div>';
+        html += '<div class="rt-bank">' + esc(r.bank) + '<span class="rt-rank rt-rank-in' + (place.length > 2 ? ' rt-rank-w' : '') + (r.pos <= 5 ? ' rt-rank-top' : '') + '" title="' + esc(place + ' место за год') + '">' + esc(place) + '</span></div>' +
+            '<div class="rt-track">' + grid + '<div class="rt-bar ry-bar' + (r.pos <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%;min-width:' + minW + 'px" title="' + esc(tipText) + '">' + segs + '</div>' +
+            '<span class="ry-sum" style="left:max(' + minW + 'px, ' + w + '%)" title="' + esc(tipText) + '">' + esc(fmtPlace(r.v)) + '</span></div>';
     });
     else rows.forEach(function(r){
         var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), wide = place.length > 2;
@@ -1849,7 +1892,7 @@ function renderBars(){
             ? place + ' место · ' + r.bank + ': сумма мест ' + r.v + (r.n < nq ? ' (учтено кварталов: ' + r.n + ' из ' + nq + ')' : '')
             : place + ' место · ' + r.bank + ': ' + fmt(r.v);
         html += '<div class="rt-bank">' + esc(r.bank) + '</div>' +
-            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.rank <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' +
+            '<div class="rt-track">' + grid + '<div class="rt-bar' + (r.pos <= 5 ? ' rt-top' : '') + '" style="width:' + w + '%" title="' + esc(tipText) + '">' +
             '<span class="rt-rank' + (wide ? ' rt-rank-w' : '') + '">' + esc(place) + '</span></div>' +
             '<span class="rt-val" style="left:max(' + (wide ? 34 : 24) + 'px, ' + w + '%)">' + (yearMode ? esc(String(r.v)) : fmt(r.v)) + '</span></div>';
     });
