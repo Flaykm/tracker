@@ -18,7 +18,7 @@
 
 ## Правило изменения
 
-Корневые документы не должны описывать функции, которых нет в коде. Для backend сначала сверяйте [core/SPEC.md](core/SPEC.md), для UI — [core/static/SPEC.md](core/static/SPEC.md) и [core/templates/SPEC.md](core/templates/SPEC.md). После правки README/SPEC проверьте ссылки и отсутствие изменённых исходников.
+Корневые документы не должны описывать функции, которых нет в коде. Для backend сначала сверяйте [core/SPEC.md](core/SPEC.md), для UI — [core/static/UI_SPEC.md](core/static/UI_SPEC.md) (правила внешнего вида и два стиля интерфейса), [core/static/SPEC.md](core/static/SPEC.md) и [core/templates/SPEC.md](core/templates/SPEC.md). После правки README/SPEC проверьте ссылки и отсутствие изменённых исходников.
 
 ## Контрольные команды
 

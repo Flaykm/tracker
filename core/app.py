@@ -1428,6 +1428,27 @@ def create_app():
         return None
 
     @app.after_request
+    def _inject_ui_skin(resp):
+        # Два стиля интерфейса (core/static/UI_SPEC.md, «Два стиля»). В каждую HTML-страницу, включая
+        # страницы плагинов, перед </head> добавляются: ui_skin.js (синхронно, ставит
+        # <html data-ui-skin>), ui_skin_tokens.css (цвета нового стиля), icons.css и icons.js
+        # (иконки вместо эмодзи, только в новом стиле). Разметка страницы не меняется.
+        try:
+            if (resp.mimetype == 'text/html' and not resp.direct_passthrough
+                    and resp.status_code == 200 and not resp.is_streamed):
+                body = resp.get_data(as_text=True)
+                if '</head>' in body and '/static/ui_skin.js' not in body:
+                    v = app.config.get('STATIC_VERSION', '')
+                    tag = ('<script src="/static/ui_skin.js?v=%s"></script>'
+                           '<link rel="stylesheet" href="/static/ui_skin_tokens.css?v=%s">'
+                           '<link rel="stylesheet" href="/static/icons.css?v=%s">'
+                           '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v))
+                    resp.set_data(body.replace('</head>', tag + '</head>', 1))
+        except Exception:
+            pass
+        return resp
+
+    @app.after_request
     def _security_headers(resp):
         resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
         resp.headers.setdefault('X-Frame-Options', 'DENY')
