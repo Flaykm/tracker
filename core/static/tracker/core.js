@@ -763,7 +763,7 @@ function renderEmployees() {
         return h;
     }
     deps.forEach(function(d) { html += groupBlock(d.id, d.name, d.color, byDep[d.id] || []); });
-    html += groupBlock('__none__', 'Без банка', '#94a3b8', noDep);
+    html += groupBlock('__none__', 'Без банка', '#a0a0a0', noDep);
     list.innerHTML = html || '<div class="dict-empty">Пока нет сотрудников</div>';
 
     // тоггл сворачивания группы
@@ -1214,7 +1214,7 @@ function taskCardRowGrid(t) {
         t.assignees.slice(0, 4).forEach(function(aid) {
             var e = state.employees.find(function(x) { return x.id === aid; });
             if (!e) return;
-            var color = e.color || '#888';
+            var color = e.color || '#a0a0a0';
             assigneesHtml += '<span class="assignee-dot" '
                 + 'style="background:' + escapeHtml(color) + ';" '
                 + 'title="' + escapeHtml(maskName(e.name)) + '">'
@@ -2139,7 +2139,7 @@ function dayEntryCard(en, compact) {
     var cls = 'day-entry';
     if (en.overdue) cls += ' overdue';
     if (en.status) cls += ' ' + en.status;
-    var color = en.employee_color || '#888888';
+    var color = en.employee_color || '#a0a0a0';
     var statusLabel = en.status_label || (state.statusLabels[en.status] || '');
     var metaArr = [];
     if (en.task_start_date) metaArr.push('<span class="mi">🚀 ' + escapeHtml(formatDateHuman(en.task_start_date)) + '</span>');
@@ -2728,7 +2728,7 @@ function _renderTeamMembers(deptId, selectedIds) {
         var checked = selectedIds.indexOf(e.id) !== -1 ? ' checked' : '';
         return '<label class="assignees-item">'
             + '<input type="checkbox" value="' + escapeHtml(e.id) + '"' + checked + '>'
-            + '<span class="assignees-dot" style="background:' + escapeHtml(e.color || '#888') + ';"></span>'
+            + '<span class="assignees-dot" style="background:' + escapeHtml(e.color || '#a0a0a0') + ';"></span>'
             + '<span class="assignees-name">' + escName(e.name) + (e.fired ? ' 🚪' : '') + '</span>'
             + (badge ? '<span class="assignees-badge">' + badge + '</span>' : '')
             + '</label>';
@@ -2874,7 +2874,7 @@ function renderAssigneesList(selectedIds, deptIds) {
         var dn = _deptName(e);
         return '<label class="assignees-item">'
             + '<input type="checkbox" value="' + escapeHtml(e.id) + '"' + checked + '>'
-            + '<span class="assignees-dot" style="background:' + escapeHtml(e.color || '#888') + ';"></span>'
+            + '<span class="assignees-dot" style="background:' + escapeHtml(e.color || '#a0a0a0') + ';"></span>'
             + '<span class="assignees-name">' + escName(e.name) + (e.fired ? ' 🚪' : '') + '</span>'
             + (badge ? '<span class="assignees-badge">' + badge + '</span>' : '')
             + (dn && !deptIds.length ? '<span class="assignees-dept">' + escapeHtml(dn) + '</span>' : '')
@@ -3031,7 +3031,7 @@ var TASK_STAGE_LABELS = {
 };
 var TASK_STAGE_COLORS = {
     'подготовка':'#5dade2','проверка_нжя':'#48c9b0','проверка_соглЦА':'#58d68d',
-    'ос_проф':'#f4d03f','реализация_возражения':'#eb984e',
+    'ос_проф':'#f5d76e','реализация_возражения':'#f39c12',
     'реализация_согласования':'#e59866','запас':'#af7ac5','оценка_тб':'#ec7063'
 };
 var _taskStagesDraft = {};
@@ -3129,7 +3129,7 @@ function renderTaskStages() {
     TASK_STAGE_ORDER.forEach(function(key, idx) {
         var start = _taskStagesDraft[key] || '';
         var end = _stageEnd(idx);
-        var col = TASK_STAGE_COLORS[key] || '#888';
+        var col = TASK_STAGE_COLORS[key] || '#a0a0a0';
         var isLast = (idx === TASK_STAGE_ORDER.length - 1);
         var minS = _stageMinStart(idx);
         var maxS = _stageMaxStart(idx);
@@ -3518,7 +3518,7 @@ function openTaskSummary(task) {
     var stg = isAudit ? _tsumStages(task) : [];
     if (stg.length) {
         dates += '<table class="tsum-stages">' + stg.map(function(s) {
-            return '<tr><td><span class="tsum-stage-dot" style="background:' + (TASK_STAGE_COLORS[s.key] || '#999') + '"></span>' + escapeHtml(TASK_STAGE_LABELS[s.key] || s.key)
+            return '<tr><td><span class="tsum-stage-dot" style="background:' + (TASK_STAGE_COLORS[s.key] || '#a0a0a0') + '"></span>' + escapeHtml(TASK_STAGE_LABELS[s.key] || s.key)
                 + '</td><td>' + escapeHtml(formatDateShort(s.start)) + ' – ' + (s.end ? escapeHtml(formatDateShort(s.end)) : '—') + '</td></tr>';
         }).join('') + '</table>';
     }
@@ -3922,7 +3922,7 @@ function loadSummary() {
         else renderSummary();
         updateSumRowToggle();
     }).catch(function(err) {
-        if (wrap) wrap.innerHTML = '<div class="sum-empty" style="color:#e74c3c;">❌ ' + escapeHtml(err.message || 'Ошибка') + '</div>';
+        if (wrap) wrap.innerHTML = '<div class="sum-empty" style="color:#ec7063;">❌ ' + escapeHtml(err.message || 'Ошибка') + '</div>';
     });
 }
 function _summaryLegendHtml() {
@@ -4613,7 +4613,7 @@ function renderMiniCells(cells) {
             content = '<span class="mini-h">' + shortHours(c.hours) + '</span>';
             title += ' — ' + formatHours(c.hours);
             if (c.is_today) cls += ' today';
-            out += '<div class="' + cls + '" style="background:' + col + ';color:#1a9c52;" title="' + escapeHtml(title) + '">' + content + '</div>';
+            out += '<div class="' + cls + '" style="background:' + col + ';color:#58d68d;" title="' + escapeHtml(title) + '">' + content + '</div>';
             return;
         } else if (c.is_holiday) { cls += ' holiday'; content = '🎉'; title += ' — праздник'; }
         else if (c.is_weekend) { cls += ' weekend'; title += ' — выходной'; }
@@ -4747,7 +4747,7 @@ function loadStats() {
         renderStats(d);
     }).catch(function(err) {
         var ov = $('stOverall');
-        if (ov) ov.innerHTML = '<div class="sum-empty" style="color:#e74c3c;">❌ ' + escapeHtml(err.message || 'Ошибка') + '</div>';
+        if (ov) ov.innerHTML = '<div class="sum-empty" style="color:#ec7063;">❌ ' + escapeHtml(err.message || 'Ошибка') + '</div>';
         var ex = $('stExtras'); if (ex) ex.innerHTML = '';
     });
 }
@@ -4870,11 +4870,11 @@ function renderStats(d) {
     if (ov) ov.innerHTML =
         '<div class="stat-card"><span class="stat-label">Сотрудников</span><span class="stat-value">' + (o.employees_count || 0) + '</span></div>'
         + '<div class="stat-card"><span class="stat-label">Всего задач</span><span class="stat-value">' + (o.tasks_total || 0) + '</span></div>'
-        + '<div class="stat-card"><span class="stat-label">Закрыто</span><span class="stat-value" style="color:#2ecc71;">' + (o.tasks_done || 0) + '</span></div>'
-        + '<div class="stat-card"><span class="stat-label">В работе</span><span class="stat-value" style="color:#3498db;">' + (o.tasks_active || 0) + '</span></div>'
-        + '<div class="stat-card"><span class="stat-label">Просрочено</span><span class="stat-value" style="color:#e74c3c;">' + (o.tasks_overdue || 0) + '</span></div>'
+        + '<div class="stat-card"><span class="stat-label">Закрыто</span><span class="stat-value" style="color:#58d68d;">' + (o.tasks_done || 0) + '</span></div>'
+        + '<div class="stat-card"><span class="stat-label">В работе</span><span class="stat-value" style="color:#6dc2f0;">' + (o.tasks_active || 0) + '</span></div>'
+        + '<div class="stat-card"><span class="stat-label">Просрочено</span><span class="stat-value" style="color:#ec7063;">' + (o.tasks_overdue || 0) + '</span></div>'
         + '<div class="stat-card"><span class="stat-label">Досрочно</span><span class="stat-value" style="color:#9b59b6;">' + (o.early_done || 0) + '</span></div>'
-        + '<div class="stat-card"><span class="stat-label">С опозданием</span><span class="stat-value" style="color:#e67e22;">' + (o.late_done || 0) + '</span></div>'
+        + '<div class="stat-card"><span class="stat-label">С опозданием</span><span class="stat-value" style="color:#f39c12;">' + (o.late_done || 0) + '</span></div>'
         + '<div class="stat-card"><span class="stat-label">Часов всего</span><span class="stat-value">' + formatHours(o.hours_total || 0) + '</span></div>';
 
     var chartsEl = $('stCharts');
@@ -4896,7 +4896,7 @@ function renderStats(d) {
         if (!det.length) { ov2.style.display = 'none'; ov2.innerHTML = ''; }
         else {
             ov2.style.display = '';
-            var h = '<div class="sum-extra-title" style="color:#e74c3c;">⚠ Просроченные задачи (' + det.length + ')</div>'
+            var h = '<div class="sum-extra-title" style="color:#ec7063;">⚠ Просроченные задачи (' + det.length + ')</div>'
                 + '<div class="sum-table-wrap scroll-block"><table class="sum-table grid-table"><thead><tr>'
                 + '<th class="task-col">Задача</th><th>Дедлайн</th><th>Просрочка</th><th>Не закрыли</th>'
                 + '</tr></thead><tbody>';
@@ -4907,7 +4907,7 @@ function renderStats(d) {
                 h += '<tr><td class="task-cell overdue" style="text-align:left;">'
                     + '<span class="task-ico">' + escapeHtml(t.task_icon) + '</span>' + escapeHtml(t.task_name) + '</td>'
                     + '<td>' + escapeHtml(t.deadline) + '</td>'
-                    + '<td style="color:#e74c3c;font-weight:700;">' + t.days_overdue + ' дн.</td>'
+                    + '<td style="color:#ec7063;font-weight:700;">' + t.days_overdue + ' дн.</td>'
                     + '<td style="text-align:left;font-size:0.78rem;">' + ass + '</td></tr>';
             });
             h += '</tbody></table></div>';
@@ -4929,8 +4929,8 @@ function renderStats(d) {
                 th += '<tr>'
                     + '<td style="text-align:left;"><span class="task-tag-chip clickable" data-tag="' + escapeHtml(t.tag) + '" style="cursor:pointer;">#' + escapeHtml(t.tag) + '</span></td>'
                     + '<td>' + t.tasks + '</td>'
-                    + '<td style="color:#2ecc71;font-weight:700;">' + t.done + '</td>'
-                    + '<td style="color:#e74c3c;font-weight:700;">' + t.overdue + '</td>'
+                    + '<td style="color:#58d68d;font-weight:700;">' + t.done + '</td>'
+                    + '<td style="color:#ec7063;font-weight:700;">' + t.overdue + '</td>'
                     + '<td class="total-cell">' + formatHours(t.hours) + '</td>'
                     + '</tr>';
             });
@@ -4962,11 +4962,11 @@ function renderStats(d) {
             + '<td>' + escapeHtml(r.employee_department || '—') + '</td>'
             + '<td class="total-cell">' + formatHours(r.hours) + '</td>'
             + '<td>' + r.total_tasks + '</td>'
-            + '<td style="color:#2ecc71;font-weight:700;">' + r.done_tasks + '</td>'
-            + '<td style="color:#3498db;font-weight:700;">' + r.active_tasks + '</td>'
-            + '<td style="color:#e74c3c;font-weight:700;">' + r.overdue_tasks + '</td>'
+            + '<td style="color:#58d68d;font-weight:700;">' + r.done_tasks + '</td>'
+            + '<td style="color:#6dc2f0;font-weight:700;">' + r.active_tasks + '</td>'
+            + '<td style="color:#ec7063;font-weight:700;">' + r.overdue_tasks + '</td>'
             + '<td style="color:#9b59b6;">' + r.early_done + '</td>'
-            + '<td style="color:#e67e22;">' + (r.late_done || 0) + '</td>'
+            + '<td style="color:#f39c12;">' + (r.late_done || 0) + '</td>'
             + '<td>' + (r.vacation_days || 0) + ' / ' + (r.sick_days || 0) + ' / ' + (r.business_trip_days || 0) + '</td></tr>';
     });
     extras += '</tbody></table></div></div>';
@@ -4977,10 +4977,10 @@ function renderStats(d) {
         + '<th>Закрыли</th><th>Назначено</th><th>Работали</th><th>Часов</th></tr></thead><tbody>';
     (d.by_task || []).forEach(function(t) {
         var st = ({'active':'Активна','done':'✅ Выполнена','paused':'Пауза','archived':'Архив'})[t.status] || t.status;
-        var ovMark = t.overdue ? ' <span style="color:#e74c3c;">⚠</span>' : '';
+        var ovMark = t.overdue ? ' <span style="color:#ec7063;">⚠</span>' : '';
         var comp = t.completed_at || '—';
-        if (t.completion_kind === 'early') comp += ' <span style="color:#2ecc71;">✓</span>';
-        else if (t.completion_kind === 'late') comp += ' <span style="color:#e67e22;">⌛</span>';
+        if (t.completion_kind === 'early') comp += ' <span style="color:#58d68d;">✓</span>';
+        else if (t.completion_kind === 'late') comp += ' <span style="color:#f39c12;">⌛</span>';
         var tagsHtml = (t.task_tags && t.task_tags.length)
             ? t.task_tags.slice(0, 4).map(function(x) { return '<span class="task-tag-chip">#' + escapeHtml(x) + '</span>'; }).join('')
             : '—';

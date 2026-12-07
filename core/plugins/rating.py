@@ -493,7 +493,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-qrow label{font-size:13px;color:var(--trk-meta)}',
       '#panel-rating .rt-qrow select,#panel-rating .rt-admin input{background:var(--trk-input-bg);color:var(--trk-text);border:1px solid var(--trk-input-border);border-radius:8px;padding:6px 10px;font-size:14px}',
       '#panel-rating .rt-empty{padding:28px;text-align:center;color:var(--trk-meta)}',
-      '#panel-rating .rt-error{color:#e74c3c}',
+      '#panel-rating .rt-error{color:#ec7063}',
       '#panel-rating .rt-admin{margin-top:16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
       '#panel-rating .rt-admin input{flex:1 1 360px;min-width:0}',
       '#panel-rating .rt-admin-hint{flex-basis:100%;font-size:12px;color:var(--trk-meta);overflow-wrap:anywhere}',
@@ -509,7 +509,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-drop-icon{font-size:34px;line-height:1}',
       '#panel-rating .rt-drop-text{font-weight:600}',
       '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
-      '#panel-rating .rt-upload-status.err{color:#e74c3c}',
+      '#panel-rating .rt-upload-status.err{color:#ec7063}',
       '#panel-rating .rl-chart{display:grid;grid-template-columns:auto max-content minmax(0,1fr);column-gap:6px}',
       '#panel-rating .rl-ylabel{writing-mode:vertical-rl;transform:rotate(180deg);text-align:center;font-size:12px;color:var(--trk-meta);align-self:end;height:300px}',
       '#panel-rating .rl-yticks{position:relative;min-width:22px;height:300px;margin-top:28px}',
@@ -519,10 +519,10 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rl-col{position:relative;flex:1 1 0;max-width:64px;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end}',
       '#panel-rating .rl-stack{position:relative;display:flex;flex-direction:column-reverse;border-radius:4px 4px 0 0}',
       '#panel-rating .rl-seg{flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;overflow:hidden;white-space:nowrap}',
-      '#panel-rating .rl-seg.lead{background:#2563eb;color:#fff}',
-      '#panel-rating .rl-seg.member{background:#14b8a6;color:#062b27}',
+      '#panel-rating .rl-seg.lead{background:var(--ui-data-2);color:#0d0d0d}',
+      '#panel-rating .rl-seg.member{background:var(--ui-info);color:#0d0d0d}',
       '#panel-rating .rl-stack > .rl-seg:last-child{border-radius:4px 4px 0 0}',
-      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;font-size:13px;font-weight:800;color:var(--trk-card-bg);background:var(--trk-text);border-radius:6px;padding:1px 6px;white-space:nowrap}',
+      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;font-size:13px;font-weight:800;color:#0d0d0d;background:var(--ui-accent);border-radius:6px;padding:1px 6px;white-space:nowrap}',
       '#panel-rating .rl-xlabels{grid-column:3;display:flex;justify-content:space-around;gap:6px;padding:4px 6px 0 7px}',
       '#panel-rating .rl-xlabels span{flex:1 1 0;max-width:64px;min-width:0;text-align:center;font-size:12px;font-weight:600;color:var(--trk-text);white-space:nowrap}',
       '#panel-rating .rl-xaxis-label{grid-column:3;text-align:center;font-size:12px;color:var(--trk-meta);margin-top:4px}',
@@ -620,8 +620,8 @@ function renderLoad(){
     html += '</div>';
     html += '<div class="rl-xlabels">' + rows.map(function(r){ return '<span>' + esc(r.bank) + '</span>'; }).join('') + '</div>';
     html += '<div class="rl-xaxis-label">Банк</div>';
-    html += '<div class="rl-legend"><span><i style="background:#2563eb"></i>В качестве руководителя</span>' +
-        '<span><i style="background:#14b8a6"></i>В качестве участника</span></div>';
+    html += '<div class="rl-legend"><span><i style="background:var(--ui-data-2)"></i>В качестве руководителя</span>' +
+        '<span><i style="background:var(--ui-info)"></i>В качестве участника</span></div>';
     html += '</div>';
     box.innerHTML = html;
 }

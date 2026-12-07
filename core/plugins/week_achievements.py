@@ -84,7 +84,7 @@ function _ensureStyles(){
         + '.wk-ach-modal .wk-row-overdue .wk-val{background:rgba(231,76,60,0.16);color:var(--trk-err);}'
         + '.wk-ach-modal .wk-empty{text-align:center;padding:16px 8px;color:var(--trk-meta);font-style:italic;font-size:0.82rem;}'
         + '.wk-ach-modal .wk-loading{text-align:center;padding:30px;color:var(--trk-meta);}'
-        + 'body.trk-theme-light .wk-ach-modal .wk-title{color:#00695c;}'
+        + 'body.trk-theme-light .wk-ach-modal .wk-title{color:#00897b;}'
     );
     document.head.appendChild(st);
 }
@@ -116,7 +116,7 @@ function _rowHtml(p, i, kind){
     var cls = 'wk-row wk-row-' + kind;
     return '<div class="' + cls + '">'
         + '<span class="wk-medal">' + medal + '</span>'
-        + '<span class="wk-avatar" style="background:' + _esc(p.color||'#888') + ';">' + _esc(_initials(p.name)) + '</span>'
+        + '<span class="wk-avatar" style="background:' + _esc(p.color||'#a0a0a0') + ';">' + _esc(_initials(p.name)) + '</span>'
         + '<span class="wk-name">' + _escName(p.name) + '</span>'
         + '<span class="wk-val">' + (kind === 'hours' ? _fh(p.hours) : (kind === 'done' ? (p.done_count + ' задач') : (p.overdue_count + ' просроч.'))) + '</span>'
         + '</div>';
@@ -211,7 +211,7 @@ def register(app, db, hooks):
 
         def _pack(eid, extra):
             e = emps.get(eid, {})
-            out = {'id': eid, 'name': e.get('name', eid), 'color': e.get('color', '#888')}
+            out = {'id': eid, 'name': e.get('name', eid), 'color': e.get('color', '#a0a0a0')}
             out.update(extra)
             return out
 

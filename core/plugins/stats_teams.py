@@ -224,7 +224,7 @@ def _aggregate(data, name, emp_ids, d1, d2, prev=None, extra=None):
 
     def meta(eid):
         e = next((x for x in data.get('employees', []) if x['id'] == eid), None)
-        return {'id': eid, 'name': (e.get('name') if e else eid), 'color': (e.get('color') if e else '#888')}
+        return {'id': eid, 'name': (e.get('name') if e else eid), 'color': (e.get('color') if e else '#a0a0a0')}
 
     ranking_hours = sorted([dict(meta(eid), hours=st['hours']) for eid, st in per.items()], key=lambda x: -x['hours'])[:3]
     ranking_done = sorted([dict(meta(eid), tasks_done=st['tasks_done']) for eid, st in per.items() if st['tasks_done'] > 0], key=lambda x: -x['tasks_done'])[:3]
@@ -328,7 +328,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .kpi .v { font-size: 1.5rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent); }
 .kpi .l { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--pg-meta); font-weight: 700; margin-top: 4px; }
 .kpi.danger .v { color: var(--pg-err, #ec7063); }
-.kpi.warn .v { color: var(--pg-warn, #f7dc6f); }
+.kpi.warn .v { color: var(--pg-warn, #f5d76e); }
 .kpi.ok .v { color: var(--pg-ok, #58d68d); }
 .kpi.info .v { color: var(--pg-info, #6dc2f0); }
 
@@ -353,9 +353,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .kpi-l { font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--pg-meta); margin-top: 2px; font-weight: 700; }
 .cover-bar { height: 6px; background: rgba(128,128,128,0.16); border-radius: 3px; overflow: hidden; margin: 0 10px; }
 .cover-fill { height: 100%; border-radius: 3px; }
-.cover-fill.ok { background: linear-gradient(90deg, #58d68d, #239b56); }
-.cover-fill.warn { background: linear-gradient(90deg, #f7dc6f, #d4ac0d); }
-.cover-fill.err { background: linear-gradient(90deg, #ec7063, #b03a2e); }
+.cover-fill.ok { background: linear-gradient(90deg, #58d68d, #2e7d32); }
+.cover-fill.warn { background: linear-gradient(90deg, #f5d76e, #e6a81a); }
+.cover-fill.err { background: linear-gradient(90deg, #ec7063, #c62828); }
 .cover-info { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--pg-meta); padding: 0 10px; }
 
 /* КОМАНДЫ — карточки как раньше */
@@ -750,7 +750,7 @@ function renderRank(title, rows, kind){
     rows.forEach(function(r, i){
         var medal = i === 0 ? '🥇' : (i === 1 ? '🥈' : '🥉');
         var val = kind === 'hours' ? fmtH(r.hours) : (kind === 'done' ? fmtI(r.tasks_done)+' шт' : fmtPct(r.coverage));
-        h += '<div class="rank-row"><span class="rank-medal">'+medal+'</span><span class="rank-avatar" style="background:'+esc(r.color||'#888')+';">'+esc(initials(r.name))+'</span><span class="rank-name">'+(window.__trkEscName?window.__trkEscName(r.name):esc(r.name))+'</span><span class="rank-val">'+val+'</span></div>';
+        h += '<div class="rank-row"><span class="rank-medal">'+medal+'</span><span class="rank-avatar" style="background:'+esc(r.color||'#a0a0a0')+';">'+esc(initials(r.name))+'</span><span class="rank-name">'+(window.__trkEscName?window.__trkEscName(r.name):esc(r.name))+'</span><span class="rank-val">'+val+'</span></div>';
     });
     return h + '</div>';
 }
@@ -787,7 +787,7 @@ function renderAll(){
         colorFn: function(it){ return it.value > 0 ? '#f5d76e' : '#607d8b'; }, fmtFn: fmtH
     });
     renderBars('chartDeptCoverage', depts.map(function(d){return {name: d.name, value: d.coverage};}), {
-        colorFn: function(it){ return it.value >= 70 ? '#58d68d' : (it.value >= 40 ? '#f7dc6f' : '#ec7063'); }, fmtFn: fmtPct
+        colorFn: function(it){ return it.value >= 70 ? '#58d68d' : (it.value >= 40 ? '#f5d76e' : '#ec7063'); }, fmtFn: fmtPct
     });
 
     var dg = document.getElementById('deptsGrid');
@@ -821,10 +821,10 @@ function renderAll(){
         colorFn: function(){ return '#f5d76e'; }, fmtFn: fmtH
     });
     renderBars('chartCoverage', filtered.map(function(t){return {name: t.name, value: t.coverage};}), {
-        colorFn: function(it){ return it.value >= 70 ? '#58d68d' : (it.value >= 40 ? '#f7dc6f' : '#ec7063'); }, fmtFn: fmtPct
+        colorFn: function(it){ return it.value >= 70 ? '#58d68d' : (it.value >= 40 ? '#f5d76e' : '#ec7063'); }, fmtFn: fmtPct
     });
     renderBars('chartDone', filtered.map(function(t){return {name: t.name, value: t.total_done};}), {
-        colorFn: function(){ return '#5dade2'; }, fmtFn: function(v){ return fmtI(v)+' шт'; }
+        colorFn: function(){ return '#6dc2f0'; }, fmtFn: function(v){ return fmtI(v)+' шт'; }
     });
     renderBars('chartOverdue', filtered.map(function(t){return {name: t.name, value: t.total_overdue};}), {
         colorFn: function(){ return '#ec7063'; }, fmtFn: function(v){ return fmtI(v)+' шт'; }

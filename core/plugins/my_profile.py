@@ -172,10 +172,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-s
 .vac-hm-table tr.vac-hm-me td.vac-hm-emp-cell{border-left-color:var(--pg-accent);background:var(--pg-accent-bg);color:var(--pg-accent)}
 .vac-hm-table td.vac-hm-wknd{background:rgba(128,128,128,.12)}
 .vac-hm-table td.vac-hm-holiday{background:rgba(231,76,60,.14);color:#ec7063}
-.vac-hm-table td.vac-hm-vacation{background:linear-gradient(135deg,#6dc2f0,#2874a6);color:#fff;font-weight:700}
+.vac-hm-table td.vac-hm-vacation{background:linear-gradient(135deg,#6dc2f0,#0277bd);color:#fff;font-weight:700}
 .vac-hm-table td.vac-hm-sick_leave{background:linear-gradient(135deg,#f7b96c,#d68910);color:#fff;font-weight:700}
 .vac-hm-table td.vac-hm-business_trip{background:linear-gradient(135deg,#b07cd0,#7d3c98);color:#fff;font-weight:700}
-.vac-hm-table td.vac-hm-remote{background:linear-gradient(135deg,#67d2e0,#00838f);color:#fff;font-weight:700}
+.vac-hm-table td.vac-hm-remote{background:linear-gradient(135deg,#67d2e0,#00897b);color:#fff;font-weight:700}
 .vac-hm-table td.vac-hm-today{box-shadow:inset 0 0 0 2px var(--pg-accent)}
 .vac-hm-table td.vac-hm-team-overlap{box-shadow:inset 0 0 0 2px #e91e63}
 .vac-hm-table tr.vac-hm-lead td.vac-hm-emp-cell::after{content:'📋';margin-left:5px;opacity:.7}
@@ -217,7 +217,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-s
 .imp-select-all input{accent-color:var(--pg-accent);width:14px;height:14px;margin:0}
 .imp-found-list{display:flex;flex-direction:column;gap:4px}
 .imp-found-row{padding:8px 12px;background:var(--pg-inner-bg);border-radius:8px;border-left:3px solid rgba(46,204,113,.55);font-size:.85rem}
-.imp-found-row.warn{border-left-color:#f1c40f}
+.imp-found-row.warn{border-left-color:#f39c12}
 .imp-found-row .if-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .imp-found-row .if-head input.impFoundCb{accent-color:var(--pg-accent);width:16px;height:16px;margin:0 8px 0 0;flex:0 0 auto}
 .imp-found-row .if-fio{font-weight:700;color:var(--pg-text)}
@@ -240,7 +240,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-s
 .imp-sheet-empty{text-align:center;padding:16px;color:var(--pg-meta);font-style:italic;font-size:.85rem}
 .notlinked-msg{text-align:center;padding:40px 20px;color:var(--pg-meta);font-size:.95rem;line-height:1.6;max-width:600px;margin:40px auto;background:var(--pg-card-bg);border:1px solid var(--pg-card-border);border-radius:14px}
 .notlinked-msg b{color:var(--pg-accent);display:block;font-size:1.05rem;margin-bottom:8px}
-body.trk-theme-light .mp-chip.active{background:rgba(0,137,123,.12);color:#00695c}
+body.trk-theme-light .mp-chip.active{background:rgba(0,137,123,.12);color:#00897b}
 @media (max-width:700px){.vac-form{grid-template-columns:1fr 1fr}.vac-hm-title{min-width:auto}}
 </style></head>
 <body>
@@ -403,7 +403,7 @@ document.querySelectorAll('.tab').forEach(function(b){
 
 function renderWho(d){
     document.getElementById('who').innerHTML=
-        '<div class="avatar" style="background:'+esc(d.employee.color||'#888')+';">'+esc(initials(d.employee.name))+'</div>'+
+        '<div class="avatar" style="background:'+esc(d.employee.color||'#a0a0a0')+';">'+esc(initials(d.employee.name))+'</div>'+
         '<div><div class="nm">'+(window.__trkEscName?window.__trkEscName(d.employee.name):esc(d.employee.name))+'</div>'+
         '<div class="rl">'+(d.employee.role?esc(d.employee.role):'')+(d.employee.department?' · 🏢 '+esc(d.employee.department):'')+'</div></div>';
 }
@@ -631,7 +631,7 @@ function renderHeatmap(){
 
     hm.rows.forEach(function(row){
         var trCls=(row.is_me?'vac-hm-me ':'')+(row.is_lead?'vac-hm-lead':'');
-        h+='<tr class="'+trCls.trim()+'"><td class="vac-hm-emp-cell"><span class="hm-dot" style="background:'+esc(row.employee_color||'#888')+';"></span>'+(window.__trkEscName?window.__trkEscName(row.employee_name):esc(row.employee_name))+(row.is_team?'<span class="hm-team-mark">👥</span>':'')+'</td>';
+        h+='<tr class="'+trCls.trim()+'"><td class="vac-hm-emp-cell"><span class="hm-dot" style="background:'+esc(row.employee_color||'#a0a0a0')+';"></span>'+(window.__trkEscName?window.__trkEscName(row.employee_name):esc(row.employee_name))+(row.is_team?'<span class="hm-team-mark">👥</span>':'')+'</td>';
         row.cells.forEach(function(c){
             var cls='';if(c.is_weekend)cls+=' vac-hm-wknd';if(c.is_holiday)cls+=' vac-hm-holiday';
             if(c.type)cls+=' vac-hm-'+c.type;
@@ -1384,7 +1384,7 @@ def _build_vac_heatmap(data, current_emp, period_type, anchor_iso,
             })
         rows.append({
             'employee_id': e['id'], 'employee_name': e.get('name', ''),
-            'employee_color': e.get('color', '#888'),
+            'employee_color': e.get('color', '#a0a0a0'),
             'is_me': e['id'] == emp_id, 'is_team': e['id'] in my_team_member_ids,
             'is_lead': bool(leads_dept_id and e.get('department_id') == leads_dept_id and e['id'] != emp_id),
             'cells': cells,
@@ -1502,7 +1502,7 @@ def register(app, db, hooks):
         return {
             'employee': {
                 'id': emp_id, 'name': emp.get('name', ''),
-                'color': emp.get('color', '#888'), 'role': emp.get('role', ''),
+                'color': emp.get('color', '#a0a0a0'), 'role': emp.get('role', ''),
                 'department': emp.get('department', ''),
                 'department_id': emp.get('department_id', ''),
             },

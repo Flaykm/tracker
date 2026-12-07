@@ -122,7 +122,7 @@ body {
 .kpi .l { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--pg-meta, #a0a0a0); font-weight: 700; margin-top: 4px; }
 .kpi .sub { font-size: 0.68rem; color: var(--pg-meta, #a0a0a0); margin-top: 3px; }
 .kpi.danger .v { color: var(--pg-err, #ec7063); }
-.kpi.warn .v { color: var(--pg-warn, #f7dc6f); }
+.kpi.warn .v { color: var(--pg-warn, #f5d76e); }
 .kpi.ok .v { color: var(--pg-ok, #58d68d); }
 .kpi.info .v { color: var(--pg-info, #6dc2f0); }
 
@@ -152,7 +152,7 @@ body {
     color: var(--pg-accent, #f5d76e); font-weight: 700;
 }
 .card-title.danger { color: var(--pg-err, #ec7063); }
-.card-title.warn { color: var(--pg-warn, #f7dc6f); }
+.card-title.warn { color: var(--pg-warn, #f5d76e); }
 .card-title.ok { color: var(--pg-ok, #58d68d); }
 .card-title.info { color: var(--pg-info, #6dc2f0); }
 
@@ -170,7 +170,7 @@ body {
     font-size: 0.83rem;
 }
 .row-item.danger { border-left-color: var(--pg-err, #ec7063); }
-.row-item.warn { border-left-color: var(--pg-warn, #f7dc6f); }
+.row-item.warn { border-left-color: var(--pg-warn, #f5d76e); }
 .row-item.ok { border-left-color: var(--pg-ok, #58d68d); }
 .row-item.info { border-left-color: var(--pg-info, #6dc2f0); }
 .row-item .ico { font-size: 1rem; text-align: center; }
@@ -233,7 +233,7 @@ body {
                 <div class="card-title"><span>📈</span><span>Активность за период</span></div>
                 <div class="chart-wrap" id="chartActivity"></div>
                 <div class="chart-legend">
-                    <div class="it"><span class="sw" style="background:linear-gradient(180deg,#6dc2f0,#2874a6);"></span>Часы</div>
+                    <div class="it"><span class="sw" style="background:linear-gradient(180deg,#6dc2f0,#0277bd);"></span>Часы</div>
                     <div class="it"><span class="sw" style="background:#58d68d;border-radius:50%;"></span>Закрытые задачи</div>
                 </div>
             </div>
@@ -319,7 +319,7 @@ function renderKpis(k){
 
 function renderWho(d){
     var el = document.getElementById('who');
-    el.innerHTML = '<div class="avatar" style="background:' + esc(d.employee.color || '#888') + ';">'
+    el.innerHTML = '<div class="avatar" style="background:' + esc(d.employee.color || '#a0a0a0') + ';">'
         + esc(initials(d.employee.name)) + '</div>'
         + '<div><div class="name">' + esc(d.employee.name) + '</div>'
         + '<div class="period">' + d.from + ' → ' + d.to + '</div></div>';
@@ -358,7 +358,7 @@ function renderActivity(series){
             out += '<text x="' + (PAD.l + i * bw + bw * 0.5) + '" y="' + (H - 8) + '" font-size="9" fill="var(--pg-meta)" text-anchor="middle">' + fmtD(d.date) + '</text>';
         }
     });
-    out += '<defs><linearGradient id="actGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6dc2f0"/><stop offset="100%" stop-color="#2874a6"/></linearGradient></defs>';
+    out += '<defs><linearGradient id="actGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6dc2f0"/><stop offset="100%" stop-color="#0277bd"/></linearGradient></defs>';
     out += '</svg>';
     el.innerHTML = out;
 }
@@ -386,7 +386,7 @@ function renderWeekdays(data){
         var x = PAD.l + i * gap + (gap - bw) / 2;
         var y = PAD.t + innerH - bh;
         var isWeekend = (i >= 5);
-        var color = isWeekend ? '#607d8b' : (d.avg >= 8 ? '#58d68d' : (d.avg >= 4 ? '#f7dc6f' : '#ec7063'));
+        var color = isWeekend ? '#607d8b' : (d.avg >= 8 ? '#58d68d' : (d.avg >= 4 ? '#f5d76e' : '#ec7063'));
         out += '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" fill="' + color + '" rx="4" opacity="0.85">'
             + '<title>' + names[i] + ': ' + fmtH(d.avg) + ' · всего ' + fmtH(d.total) + ' за ' + d.days + ' дн</title></rect>';
         if (d.avg > 0) {
@@ -401,9 +401,9 @@ function renderWeekdays(data){
 function renderStatus(data){
     var el = document.getElementById('chartStatus');
     var items = [
-        { key: 'active',   label: 'Активные',   color: '#5dade2' },
+        { key: 'active',   label: 'Активные',   color: '#6dc2f0' },
         { key: 'overdue',  label: 'Просрочено', color: '#ec7063' },
-        { key: 'paused',   label: 'Пауза',      color: '#f7dc6f' },
+        { key: 'paused',   label: 'Пауза',      color: '#f5d76e' },
         { key: 'done',     label: 'Закрыто',    color: '#58d68d' }
     ];
     var total = items.reduce(function(s, it){ return s + (data[it.key] || 0); }, 0);
@@ -796,7 +796,7 @@ def register(app, db, hooks):
             'employee': {
                 'id': emp_id,
                 'name': emp.get('name', ''),
-                'color': emp.get('color', '#888'),
+                'color': emp.get('color', '#a0a0a0'),
             },
             'from': d1_iso,
             'to': d2_iso,

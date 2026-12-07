@@ -69,7 +69,7 @@ function buildHtml(d){
     var top = (d.top_employees || []).map(function(e, i){
         return '<span class="wsw-top-item">'
             + '<span class="wsw-rank">' + (i + 1) + '</span>'
-            + '<span class="wsw-dot" style="background:' + _escH(e.color || '#888') + ';"></span>'
+            + '<span class="wsw-dot" style="background:' + _escH(e.color || '#a0a0a0') + ';"></span>'
             + '<span class="wsw-name">' + _escName(e.name) + '</span>'
             + '<span class="wsw-hours">' + fmtHours(e.hours) + '</span>'
             + '</span>';
@@ -186,9 +186,9 @@ _CSS = '''
     font-weight: 700;
 }
 .wsw-stat.low .wsw-stat-val { color: #2e86c1; }
-.wsw-stat.ok .wsw-stat-val { color: #239b56; }
+.wsw-stat.ok .wsw-stat-val { color: #2e7d32; }
 .wsw-stat.high .wsw-stat-val { color: #b7950b; }
-.wsw-stat.over .wsw-stat-val { color: #c0392b; }
+.wsw-stat.over .wsw-stat-val { color: #c62828; }
 .wsw-top {
     display: flex;
     align-items: center;
@@ -279,7 +279,7 @@ def _collect_stats(db):
             continue
         top_employees.append({
             'name': e.get('name', ''),
-            'color': e.get('color', '#888'),
+            'color': e.get('color', '#a0a0a0'),
             'hours': round(h * 4) / 4,
         })
 

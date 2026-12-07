@@ -118,7 +118,7 @@ body {
 .kpi .v { font-size: 1.55rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent, #f5d76e); }
 .kpi .l { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--pg-meta, #a0a0a0); font-weight: 700; margin-top: 4px; }
 .kpi.danger .v { color: var(--pg-err, #ec7063); }
-.kpi.warn .v { color: var(--pg-warn, #f7dc6f); }
+.kpi.warn .v { color: var(--pg-warn, #f5d76e); }
 .kpi.ok .v { color: var(--pg-ok, #58d68d); }
 .kpi.info .v { color: var(--pg-info, #6dc2f0); }
 
@@ -140,7 +140,7 @@ body {
 .health .desc { font-size: 0.85rem; color: var(--pg-meta); margin-top: 4px; line-height: 1.5; }
 .health .badge { padding: 6px 14px; border-radius: 20px; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; }
 .health .badge.ok { background: rgba(46,204,113,0.18); color: #58d68d; }
-.health .badge.warn { background: rgba(241,196,15,0.20); color: #f7dc6f; }
+.health .badge.warn { background: rgba(241,196,15,0.20); color: #f5d76e; }
 .health .badge.danger { background: rgba(231,76,60,0.20); color: #ec7063; }
 
 /* Layout */
@@ -164,7 +164,7 @@ body {
     color: var(--pg-accent, #f5d76e); font-weight: 700;
 }
 .card-title.danger { color: var(--pg-err, #ec7063); }
-.card-title.warn { color: var(--pg-warn, #f7dc6f); }
+.card-title.warn { color: var(--pg-warn, #f5d76e); }
 
 table.mini { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 table.mini th { text-align: left; padding: 6px 8px; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: var(--pg-meta); border-bottom: 1px solid var(--pg-card-border-soft); white-space: nowrap; }
@@ -236,7 +236,7 @@ table.mini td.muted { color: var(--pg-meta); }
                 <div class="card-title"><span>📈</span><span>Динамика активности за период</span></div>
                 <div class="chart-wrap" id="chartActivity"></div>
                 <div class="chart-legend">
-                    <div class="it"><span class="sw" style="background:#5dade2;"></span>Часы в день</div>
+                    <div class="it"><span class="sw" style="background:#6dc2f0;"></span>Часы в день</div>
                     <div class="it"><span class="sw" style="background:#58d68d;"></span>Закрыто задач</div>
                 </div>
             </div>
@@ -336,7 +336,7 @@ function renderHealth(s){
     var verdict = score >= 75 ? 'Хорошо' : (score >= 50 ? 'Есть проблемы' : 'Критично');
     var r = 36, c = 2 * Math.PI * r;
     var dash = c * (score / 100);
-    var color = score >= 75 ? '#58d68d' : (score >= 50 ? '#f7dc6f' : '#ec7063');
+    var color = score >= 75 ? '#58d68d' : (score >= 50 ? '#f5d76e' : '#ec7063');
     var ring = ''
         + '<div class="health-ring">'
         +   '<svg width="88" height="88" viewBox="0 0 88 88">'
@@ -380,7 +380,7 @@ function renderChartActivity(series){
             out += '<text x="' + cx + '" y="' + (H - 8) + '" font-size="9" fill="var(--pg-meta)" text-anchor="middle">' + fmtD(d.date) + '</text>';
         }
     });
-    out += '<defs><linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6dc2f0"/><stop offset="100%" stop-color="#2874a6"/></linearGradient></defs>';
+    out += '<defs><linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6dc2f0"/><stop offset="100%" stop-color="#0277bd"/></linearGradient></defs>';
     out += '</svg>';
     el.innerHTML = out;
 }
@@ -389,11 +389,11 @@ function renderChartStatus(data){
     var el = document.getElementById('chartStatus');
     var legend = document.getElementById('legendStatus');
     var items = [
-        { key: 'active', label: 'Активные', color: '#5dade2' },
-        { key: 'paused', label: 'Приостановлены', color: '#f7dc6f' },
+        { key: 'active', label: 'Активные', color: '#6dc2f0' },
+        { key: 'paused', label: 'Приостановлены', color: '#f5d76e' },
         { key: 'overdue', label: 'Просрочены', color: '#ec7063' },
         { key: 'done', label: 'Выполнены', color: '#58d68d' },
-        { key: 'archived', label: 'Архив', color: '#aab7b8' }
+        { key: 'archived', label: 'Архив', color: '#a0a0a0' }
     ];
     var total = items.reduce(function(s, it){ return s + (data[it.key] || 0); }, 0);
     if (!total) { el.innerHTML = '<div class="empty">Нет задач</div>'; legend.innerHTML = ''; return; }
@@ -466,7 +466,7 @@ function renderTableOverdueEmps(emps){
     if (!emps || !emps.length) { el.innerHTML = '<div class="empty">Просрочек нет</div>'; return; }
     var h = '<table class="mini"><thead><tr><th>Сотрудник</th><th class="num">Просроч.</th><th class="num">Макс. дней</th></tr></thead><tbody>';
     emps.forEach(function(e) {
-        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || '#888') + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num err">' + e.overdue + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
+        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || '#a0a0a0') + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num err">' + e.overdue + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
     });
     h += '</tbody></table>';
     el.innerHTML = h;
@@ -477,7 +477,7 @@ function renderTableStaleEmps(emps){
     if (!emps || !emps.length) { el.innerHTML = '<div class="empty">Активность есть у всех</div>'; return; }
     var h = '<table class="mini"><thead><tr><th>Сотрудник</th><th class="num">Задач без отметок</th><th class="num">Макс. дней</th></tr></thead><tbody>';
     emps.forEach(function(e) {
-        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || '#888') + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num" style="color:var(--pg-warn);">' + e.count + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
+        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || '#a0a0a0') + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num" style="color:var(--pg-warn);">' + e.count + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
     });
     h += '</tbody></table>';
     el.innerHTML = h;
@@ -720,7 +720,7 @@ def register(app, db, hooks):
                         e = emps_by_id.get(a)
                         if not e:
                             continue
-                        r = overdue_emps.setdefault(a, {'overdue': 0, 'max_days': 0, 'name': e.get('name', a), 'color': e.get('color', '#888')})
+                        r = overdue_emps.setdefault(a, {'overdue': 0, 'max_days': 0, 'name': e.get('name', a), 'color': e.get('color', '#a0a0a0')})
                         r['overdue'] += 1
                         r['max_days'] = max(r['max_days'], days_past)
 
@@ -737,7 +737,7 @@ def register(app, db, hooks):
                             e = emps_by_id.get(a)
                             if not e:
                                 continue
-                            r = stale_emps.setdefault(a, {'count': 0, 'max_days': 0, 'name': e.get('name', a), 'color': e.get('color', '#888')})
+                            r = stale_emps.setdefault(a, {'count': 0, 'max_days': 0, 'name': e.get('name', a), 'color': e.get('color', '#a0a0a0')})
                             r['count'] += 1
                             r['max_days'] = max(r['max_days'], since)
                 else:

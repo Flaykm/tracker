@@ -56,14 +56,14 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-s
 .kpi .v{font-size:1.5rem;font-weight:800;line-height:1.05;color:var(--pg-accent)}
 .kpi .l{font-size:0.68rem;text-transform:uppercase;letter-spacing:0.8px;color:var(--pg-meta);font-weight:700;margin-top:4px}
 .kpi.danger .v{color:var(--pg-err,#ec7063)}
-.kpi.warn .v{color:var(--pg-warn,#f7dc6f)}
+.kpi.warn .v{color:var(--pg-warn,#f5d76e)}
 .kpi.ok .v{color:var(--pg-ok,#58d68d)}
 .kpi.info .v{color:var(--pg-info,#6dc2f0)}
 .list{display:flex;flex-direction:column;gap:8px}
 .card{padding:14px 18px;background:var(--pg-card-bg);border:1px solid var(--pg-card-border);border-radius:12px;display:grid;grid-template-columns:240px 1fr 120px;gap:18px;align-items:center;transition:border-color .15s,transform .15s}
 .card:hover{border-color:var(--pg-accent);transform:translateX(2px)}
 .card.overload{border-left:4px solid var(--pg-err,#ec7063)}
-.card.high{border-left:4px solid var(--pg-warn,#f7dc6f)}
+.card.high{border-left:4px solid var(--pg-warn,#f5d76e)}
 .card.low{border-left:4px solid var(--pg-info,#6dc2f0)}
 .card.ok{border-left:4px solid var(--pg-ok,#58d68d)}
 .card.empty{border-left:4px solid var(--pg-meta);opacity:0.7}
@@ -74,10 +74,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-s
 .who-dept{font-size:0.7rem;color:var(--pg-meta);margin-top:2px}
 .bar-area{display:flex;flex-direction:column;gap:6px}
 .bar-track{position:relative;height:26px;background:rgba(128,128,128,0.10);border-radius:8px;overflow:hidden}
-.bar-load{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,#6dc2f0,#2874a6);transition:width .3s}
-.bar-load.warn{background:linear-gradient(90deg,#f7dc6f,#d4ac0d)}
-.bar-load.err{background:linear-gradient(90deg,#ec7063,#b03a2e)}
-.bar-load.low{background:linear-gradient(90deg,#a5c8e8,#5dade2)}
+.bar-load{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,#6dc2f0,#0277bd);transition:width .3s}
+.bar-load.warn{background:linear-gradient(90deg,#f5d76e,#e6a81a)}
+.bar-load.err{background:linear-gradient(90deg,#ec7063,#c62828)}
+.bar-load.low{background:linear-gradient(90deg,#a5c8e8,#6dc2f0)}
 .bar-cap{position:absolute;top:0;bottom:0;width:2px;background:var(--pg-ok,#58d68d);box-shadow:0 0 6px var(--pg-ok,#58d68d)}
 .bar-label{position:absolute;right:10px;top:0;bottom:0;display:flex;align-items:center;font-size:0.72rem;font-weight:700;color:var(--pg-text);text-shadow:0 1px 2px rgba(0,0,0,0.5);pointer-events:none}
 .bar-legend{display:flex;gap:14px;font-size:0.68rem;color:var(--pg-meta);flex-wrap:wrap}
@@ -85,7 +85,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-s
 .meta .pct{font-size:1.3rem;font-weight:800;line-height:1}
 .meta .sub{font-size:0.7rem;color:var(--pg-meta);margin-top:4px}
 .meta.overload .pct{color:var(--pg-err,#ec7063)}
-.meta.high .pct{color:var(--pg-warn,#f7dc6f)}
+.meta.high .pct{color:var(--pg-warn,#f5d76e)}
 .meta.low .pct{color:var(--pg-info,#6dc2f0)}
 .meta.ok .pct{color:var(--pg-ok,#58d68d)}
 .meta.empty .pct{color:var(--pg-meta)}
@@ -196,7 +196,7 @@ function renderKpis(s){
 
 function renderRow(e){
     var c = cls(e.pct, e.capacity);
-    var bg = esc(e.color || '#888');
+    var bg = esc(e.color || '#a0a0a0');
     var width = e.capacity > 0 ? Math.min(e.pct, 200) / 2 : 0;
     var barCls = c === 'overload' ? 'err' : (c === 'high' ? 'warn' : (c === 'low' ? 'low' : ''));
     var badge = '';
@@ -518,7 +518,7 @@ def register(app, db, hooks):
             employees_out.append({
                 'id': eid,
                 'name': e.get('name', ''),
-                'color': e.get('color', '#888'),
+                'color': e.get('color', '#a0a0a0'),
                 'department': e.get('department', ''),
                 'tasks_open': tasks_open,
                 'tasks_active': tasks_active,
