@@ -1414,6 +1414,23 @@ def create_app():
         return None
 
     @app.after_request
+    def _inject_icons(resp):
+        # Монохромные иконки вместо эмодзи: подключаем icons.css/icons.js во все HTML-страницы
+        # (шаблоны и страницы плагинов). Только отображение, разметка ответа не меняется.
+        try:
+            if (resp.mimetype == 'text/html' and not resp.direct_passthrough
+                    and resp.status_code == 200 and not resp.is_streamed):
+                body = resp.get_data(as_text=True)
+                if '</head>' in body and '/static/icons.js' not in body:
+                    v = app.config.get('STATIC_VERSION', '')
+                    tag = ('<link rel="stylesheet" href="/static/icons.css?v=%s">'
+                           '<script src="/static/icons.js?v=%s" defer></script>' % (v, v))
+                    resp.set_data(body.replace('</head>', tag + '</head>', 1))
+        except Exception:
+            pass
+        return resp
+
+    @app.after_request
     def _security_headers(resp):
         resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
         resp.headers.setdefault('X-Frame-Options', 'DENY')

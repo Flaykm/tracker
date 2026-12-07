@@ -292,3 +292,11 @@ body.trk-theme-light .tsk-dir-seg button.active { background: var(--ui-lime); bo
 :is(body, body.trk-theme-light) .tsk-fab:hover { background: var(--ui-lime-soft); box-shadow: none; }
 body .trk-empty-reset, body .gg-empty a.gg-empty-reset { color: var(--ui-text) !important; font-style: normal; font-weight: 600; border-bottom: 2px solid var(--ui-lime) !important; text-decoration: none; }
 .trk-version-badge { font-family: var(--ui-font); }
+
+/* Активная вкладка настроек — как активная вкладка трекера (лайм + тёмный текст) */
+:is(body, body.trk-theme-light) .settings-tab.active {
+    background: var(--ui-lime);
+    border-color: var(--ui-lime);
+    color: var(--ui-on-lime);
+    box-shadow: none;
+}

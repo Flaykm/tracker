@@ -1,0 +1,141 @@
+/* icons.css — монохромные иконки Icons8 (стиль Pulsar Line) вместо эмодзи.
+ * Иконка красится цветом текста (currentColor) через mask-image, поэтому подстраивается под тему.
+ * Исходный эмодзи остаётся текстом внутри .ic (сдвинут за пределы блока), textContent не меняется.
+ * Icons by Icons8: https://icons8.com */
+.ic{display:inline-block;width:1.15em;height:1.15em;vertical-align:-0.2em;flex:none;background-color:currentColor;
+  -webkit-mask:var(--ic) center/contain no-repeat;mask:var(--ic) center/contain no-repeat;
+  overflow:hidden;white-space:nowrap;text-indent:200%;line-height:1;font-style:normal;user-select:none}
+.ic-dot{display:inline-block;width:.62em;height:.62em;border-radius:50%;vertical-align:.02em;margin:0 .22em;overflow:hidden;white-space:nowrap;text-indent:200%;line-height:1;background:var(--dot)}
+.ic-dot.d-danger{--dot:#e5484d}.ic-dot.d-info{--dot:#4c8bf5}.ic-dot.d-success{--dot:#46a758}.ic-dot.d-warning{--dot:#f5a524}.ic-dot.d-violet{--dot:#8e6bd8}
+.ic-dot.d-white{--dot:transparent;box-shadow:inset 0 0 0 1.5px currentColor}.ic-dot.d-black{--dot:currentColor}
+.ic.m-gold{background-color:#d4a72c}.ic.m-silver{background-color:#9aa0a6}.ic.m-bronze{background-color:#b87333}
+.ic-abc{--ic:url('/static/icons/abc.png')}
+.ic-airplane-mode-on{--ic:url('/static/icons/airplane-mode-on.png')}
+.ic-alarm-clock{--ic:url('/static/icons/alarm-clock.png')}
+.ic-attach{--ic:url('/static/icons/attach.png')}
+.ic-autumn{--ic:url('/static/icons/autumn.png')}
+.ic-ball-point-pen{--ic:url('/static/icons/ball-point-pen.png')}
+.ic-bank{--ic:url('/static/icons/bank.png')}
+.ic-bar-chart{--ic:url('/static/icons/bar-chart.png')}
+.ic-beach{--ic:url('/static/icons/beach.png')}
+.ic-bell{--ic:url('/static/icons/bell.png')}
+.ic-book{--ic:url('/static/icons/book.png')}
+.ic-bookmark-ribbon{--ic:url('/static/icons/bookmark-ribbon.png')}
+.ic-bot{--ic:url('/static/icons/bot.png')}
+.ic-box{--ic:url('/static/icons/box.png')}
+.ic-briefcase{--ic:url('/static/icons/briefcase.png')}
+.ic-calendar{--ic:url('/static/icons/calendar.png')}
+.ic-camera{--ic:url('/static/icons/camera.png')}
+.ic-cancel{--ic:url('/static/icons/cancel.png')}
+.ic-chat{--ic:url('/static/icons/chat.png')}
+.ic-checked{--ic:url('/static/icons/checked.png')}
+.ic-checked-checkbox{--ic:url('/static/icons/checked-checkbox.png')}
+.ic-clapperboard{--ic:url('/static/icons/clapperboard.png')}
+.ic-clipboard{--ic:url('/static/icons/clipboard.png')}
+.ic-clock{--ic:url('/static/icons/clock.png')}
+.ic-closed-eye{--ic:url('/static/icons/closed-eye.png')}
+.ic-compass{--ic:url('/static/icons/compass.png')}
+.ic-conference-call{--ic:url('/static/icons/conference-call.png')}
+.ic-confetti{--ic:url('/static/icons/confetti.png')}
+.ic-crescent-moon{--ic:url('/static/icons/crescent-moon.png')}
+.ic-crown{--ic:url('/static/icons/crown.png')}
+.ic-document{--ic:url('/static/icons/document.png')}
+.ic-download{--ic:url('/static/icons/download.png')}
+.ic-email{--ic:url('/static/icons/email.png')}
+.ic-empty-folder{--ic:url('/static/icons/empty-folder.png')}
+.ic-empty-hourglass{--ic:url('/static/icons/empty-hourglass.png')}
+.ic-error{--ic:url('/static/icons/error.png')}
+.ic-exit{--ic:url('/static/icons/exit.png')}
+.ic-explosion{--ic:url('/static/icons/explosion.png')}
+.ic-fire-element{--ic:url('/static/icons/fire-element.png')}
+.ic-flag{--ic:url('/static/icons/flag.png')}
+.ic-flash-on{--ic:url('/static/icons/flash-on.png')}
+.ic-folder-tree{--ic:url('/static/icons/folder-tree.png')}
+.ic-ghost{--ic:url('/static/icons/ghost.png')}
+.ic-gift{--ic:url('/static/icons/gift.png')}
+.ic-globe{--ic:url('/static/icons/globe.png')}
+.ic-goal{--ic:url('/static/icons/goal.png')}
+.ic-hand{--ic:url('/static/icons/hand.png')}
+.ic-handshake{--ic:url('/static/icons/handshake.png')}
+.ic-headphones{--ic:url('/static/icons/headphones.png')}
+.ic-heart-with-pulse{--ic:url('/static/icons/heart-with-pulse.png')}
+.ic-help{--ic:url('/static/icons/help.png')}
+.ic-high-importance{--ic:url('/static/icons/high-importance.png')}
+.ic-home{--ic:url('/static/icons/home.png')}
+.ic-idea{--ic:url('/static/icons/idea.png')}
+.ic-inbox{--ic:url('/static/icons/inbox.png')}
+.ic-key{--ic:url('/static/icons/key.png')}
+.ic-keyboard{--ic:url('/static/icons/keyboard.png')}
+.ic-laptop{--ic:url('/static/icons/laptop.png')}
+.ic-link{--ic:url('/static/icons/link.png')}
+.ic-lock{--ic:url('/static/icons/lock.png')}
+.ic-long-arrow-down{--ic:url('/static/icons/long-arrow-down.png')}
+.ic-long-arrow-up{--ic:url('/static/icons/long-arrow-up.png')}
+.ic-mail{--ic:url('/static/icons/mail.png')}
+.ic-maintenance{--ic:url('/static/icons/maintenance.png')}
+.ic-map{--ic:url('/static/icons/map.png')}
+.ic-map-pin{--ic:url('/static/icons/map-pin.png')}
+.ic-marker{--ic:url('/static/icons/marker.png')}
+.ic-medal{--ic:url('/static/icons/medal.png')}
+.ic-medal2{--ic:url('/static/icons/medal2.png')}
+.ic-microphone{--ic:url('/static/icons/microphone.png')}
+.ic-minus{--ic:url('/static/icons/minus.png')}
+.ic-monitor{--ic:url('/static/icons/monitor.png')}
+.ic-multiply{--ic:url('/static/icons/multiply.png')}
+.ic-musical-notes{--ic:url('/static/icons/musical-notes.png')}
+.ic-new{--ic:url('/static/icons/new.png')}
+.ic-news{--ic:url('/static/icons/news.png')}
+.ic-no-entry{--ic:url('/static/icons/no-entry.png')}
+.ic-note{--ic:url('/static/icons/note.png')}
+.ic-office{--ic:url('/static/icons/office.png')}
+.ic-opened-folder{--ic:url('/static/icons/opened-folder.png')}
+.ic-paint-palette{--ic:url('/static/icons/paint-palette.png')}
+.ic-pause{--ic:url('/static/icons/pause.png')}
+.ic-pencil{--ic:url('/static/icons/pencil.png')}
+.ic-phone{--ic:url('/static/icons/phone.png')}
+.ic-pie-chart{--ic:url('/static/icons/pie-chart.png')}
+.ic-plus{--ic:url('/static/icons/plus.png')}
+.ic-print{--ic:url('/static/icons/print.png')}
+.ic-purse{--ic:url('/static/icons/purse.png')}
+.ic-puzzle{--ic:url('/static/icons/puzzle.png')}
+.ic-refresh{--ic:url('/static/icons/refresh.png')}
+.ic-repeat{--ic:url('/static/icons/repeat.png')}
+.ic-rocket{--ic:url('/static/icons/rocket.png')}
+.ic-save{--ic:url('/static/icons/save.png')}
+.ic-scales{--ic:url('/static/icons/scales.png')}
+.ic-scroll{--ic:url('/static/icons/scroll.png')}
+.ic-search{--ic:url('/static/icons/search.png')}
+.ic-settings{--ic:url('/static/icons/settings.png')}
+.ic-siren{--ic:url('/static/icons/siren.png')}
+.ic-sleep{--ic:url('/static/icons/sleep.png')}
+.ic-smartphone{--ic:url('/static/icons/smartphone.png')}
+.ic-snowflake{--ic:url('/static/icons/snowflake.png')}
+.ic-sparkles{--ic:url('/static/icons/sparkles.png')}
+.ic-spiral-bound-booklet{--ic:url('/static/icons/spiral-bound-booklet.png')}
+.ic-sprout{--ic:url('/static/icons/sprout.png')}
+.ic-star{--ic:url('/static/icons/star.png')}
+.ic-statistics{--ic:url('/static/icons/statistics.png')}
+.ic-stopwatch{--ic:url('/static/icons/stopwatch.png')}
+.ic-sun{--ic:url('/static/icons/sun.png')}
+.ic-tag{--ic:url('/static/icons/tag.png')}
+.ic-test-tube{--ic:url('/static/icons/test-tube.png')}
+.ic-thermometer{--ic:url('/static/icons/thermometer.png')}
+.ic-thumb-up{--ic:url('/static/icons/thumb-up.png')}
+.ic-trash{--ic:url('/static/icons/trash.png')}
+.ic-trophy{--ic:url('/static/icons/trophy.png')}
+.ic-tv{--ic:url('/static/icons/tv.png')}
+.ic-upload{--ic:url('/static/icons/upload.png')}
+.ic-user{--ic:url('/static/icons/user.png')}
+.ic-visible{--ic:url('/static/icons/visible.png')}
+.ic-wrench{--ic:url('/static/icons/wrench.png')}
+
+/* Подстройка: плюс без кольца визуально толще остальных — уменьшаем; иконки фильтров не мельче 14 px и цветом основного текста */
+.ic-plus{-webkit-mask-size:82%;mask-size:82%}
+.sum-filter > span .ic{width:14px;height:14px;color:var(--trk-text)}
+.ic-info{--ic:url('/static/icons/info.png')}
+.ic-dashboard-layout{--ic:url('/static/icons/dashboard-layout.png')}
+.ic-sorting-arrows{--ic:url('/static/icons/sorting-arrows.png')}
+
+/* Иконки в подписях полей форм и в кнопках окон: 14 px, как в строке фильтров */
+.form-group > label .ic{width:14px;height:14px;vertical-align:-2px;margin-right:.15em}
+.modal .btn .ic{width:14px;height:14px;vertical-align:-2px}
