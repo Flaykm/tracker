@@ -971,8 +971,10 @@ function trkMapTableHtml(tasks) {
     var extras = {};
     (state.tasks || []).forEach(function(x) { if (x.task_kind === 'other' && x.other_subkind === 'audit_extra' && x.parent_task_id) (extras[x.parent_task_id] = extras[x.parent_task_id] || []).push(x); });
     var canDel = hasPerm('action.task.delete') && !!(state.currentUser && state.currentUser.role === 'admin');
+    /* Столбец «Комментарий» — только администратору (сервер и так отдаёт остальным пустой folder) */
+    var showCmt = !!(state.currentUser && state.currentUser.role === 'admin');
     var h = '<table class="kp-table"><thead><tr>'
-        + '<th>Проверка</th><th>Карман</th><th>Тип</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th>Срок</th><th class="kp-th-wrap">Длительность этапа</th><th>Комментарий</th><th class="kp-th-wrap">Итоговый документ</th>'
+        + '<th>Проверка</th><th>Карман</th><th>Тип</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th>Срок</th><th class="kp-th-wrap">Длительность этапа</th>' + (showCmt ? '<th>Комментарий</th>' : '') + '<th class="kp-th-wrap">Итоговый документ</th>'
         + (canDel ? '<th></th>' : '') + '</tr></thead><tbody>';
     tasks.forEach(function(t) {
         var sv = t.status || 'active';
@@ -1014,7 +1016,7 @@ function trkMapTableHtml(tasks) {
             + '<td><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(stMap[sv] || sv) + '</span></td>'
             + '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(term || '—') + '</td>'
             + '<td class="kp-days">' + (days === null ? '<span class="kp-muted">—</span>' : days + ' дн.') + '</td>'
-            + '<td class="kp-comment">' + cmtHtml + '</td>'
+            + (showCmt ? '<td class="kp-comment">' + cmtHtml + '</td>' : '')
             + '<td class="kp-fdoc">' + fdoc + '</td>'
             + (canDel ? '<td class="dict-actions"><button class="dict-action-btn danger" data-act="delete" title="Удалить">🗑</button></td>' : '')
             + '</tr>';
