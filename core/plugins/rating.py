@@ -4,9 +4,9 @@
 Источник — лист «Рейтинг QlikSense» XLSX-файла. Первая строка: A1 — «Банк»,
 дальше названия кварталов («Осень 2026» …); ниже — банк и баллы по кварталам.
 График «Количество текущих проектов ТБ» — лист «Вовлечённость и загрузка ТБ.ПР»:
-таблица ищется по ячейке-заголовку «ТБ» (может стоять в любом месте листа),
-проекты = «Нагрузка в качестве руководителя» + «Нагрузка в качестве участников».
-Повторная строка того же ТБ не суммируется: берётся первая. Лист необязателен —
+читается только таблица с левым верхним углом H15 (заголовок «ТБ»), другие таблицы
+листа игнорируются; проекты = «Нагрузка в качестве руководителя» + «… участника».
+Повторные строки одного ТБ выводятся все, каждая отдельным столбиком. Лист необязателен —
 без него рейтинг работает, а второй график показывает причину.
 «Таблица текущих проектов» — лист «Данные для расчета QlikSense» целиком:
 первая непустая строка — заголовки, все столбцы и строки переносятся как есть
@@ -18,7 +18,7 @@
 (/data?refresh=1, мимо кеша); frontend опрашивает API, пока вкладка открыта. Разметка вкладки — в tracker.html.
 Таблица проектов только для чтения: правки вносятся в XLSX, трекер их не записывает.
 """
-__version__ = '1.5'
+__version__ = '1.6'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов из XLSX'
 
 import io
@@ -39,6 +39,8 @@ from flask import request, jsonify
 
 SHEET_NAME = 'Рейтинг QlikSense'
 LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
+LOAD_ANCHOR_REF = 'H15'           # левый верхний угол таблицы загрузки на LOAD_SHEET
+LOAD_ANCHOR = (14, 7)             # тот же адрес: (строка, столбец) от нуля
 PROJECTS_SHEET = 'Данные для расчета QlikSense'
 MAX_PROJECT_ROWS = 5000                # защита от огромного листа: лишние строки не отдаются
 MAX_PROJECT_COLS = 100
@@ -91,42 +93,44 @@ class SheetMissing(ValueError):
 
 
 def _rows_to_load(rows):
-    """Строки листа «Вовлечённость и загрузка ТБ.ПР» -> {'rows', 'duplicates', 'error'}."""
+    """Таблица листа «Вовлечённость и загрузка ТБ.ПР» -> {'rows', 'duplicates', 'error'}.
+
+    На листе несколько таблиц, берётся только та, что начинается в LOAD_ANCHOR (H15):
+    в этой ячейке заголовок «ТБ», правее — заголовки столбцов до первой пустой ячейки,
+    ниже — строки банков до первой пустой строки. Остальные таблицы листа не читаются.
+    Повторы банка (например, две строки ПБ) не схлопываются: каждая строка — свой столбик.
+    """
     rows = [tuple(r or ()) for r in rows]
-    hdr_i = bank_c = None
-    for i, r in enumerate(rows):
-        for j, v in enumerate(r):
-            if _norm(v) == 'тб':
-                hdr_i, bank_c = i, j
-                break
-        if hdr_i is not None:
-            break
-    if hdr_i is None:
-        raise ValueError('На листе «' + LOAD_SHEET + '» нет заголовка «ТБ»')
+    hdr_i, bank_c = LOAD_ANCHOR
+    where = '«' + LOAD_SHEET + '», ячейка ' + LOAD_ANCHOR_REF
+    hdr = rows[hdr_i] if hdr_i < len(rows) else ()
+    if bank_c >= len(hdr) or _norm(hdr[bank_c]) != 'тб':
+        raise ValueError('Лист ' + where + ': ожидается заголовок «ТБ» (левый верхний угол таблицы загрузки)')
+    end_c = bank_c + 1
+    while end_c < len(hdr) and _norm(hdr[end_c]):
+        end_c += 1
     lead_c = member_c = None
-    for j, v in enumerate(rows[hdr_i]):
-        n = _norm(v)
+    for j in range(bank_c + 1, end_c):
+        n = _norm(hdr[j])
         if lead_c is None and n.startswith('нагрузка в качестве руковод'):
             lead_c = j
         if member_c is None and n.startswith('нагрузка в качестве участ'):
             member_c = j
     if lead_c is None:
-        raise ValueError('На листе «' + LOAD_SHEET + '» нет столбца «Нагрузка в качестве руководителя»')
+        raise ValueError('В таблице ' + where + ' нет столбца «Нагрузка в качестве руководителя»')
     if member_c is None:
-        raise ValueError('На листе «' + LOAD_SHEET + '» нет столбца «Нагрузка в качестве участников»')
+        raise ValueError('В таблице ' + where + ' нет столбца «Нагрузка в качестве участника»')
     out, seen, dups = [], set(), []
     for r in rows[hdr_i + 1:]:
         bank = str(r[bank_c]).strip() if bank_c < len(r) and r[bank_c] is not None else ''
         if not bank:
-            continue
+            break                     # пустая строка — конец таблицы
         lead = _num(r[lead_c]) if lead_c < len(r) else None
         member = _num(r[member_c]) if member_c < len(r) else None
         if lead is None and member is None:
             continue
-        if bank in seen:
-            if bank not in dups:
-                dups.append(bank)
-            continue
+        if bank in seen and bank not in dups:
+            dups.append(bank)
         seen.add(bank)
         out.append({'bank': bank, 'lead': lead or 0.0, 'member': member or 0.0})
     return {'rows': out, 'duplicates': dups, 'error': ''}
@@ -1723,7 +1727,7 @@ function openUpload(){
         '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
         '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
         '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
-        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР», для таблицы проектов — «Данные для расчета QlikSense». Размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
+        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР» (таблица с ячейки H15), для таблицы проектов — «Данные для расчета QlikSense». Размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
         '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div></div>';
     p.appendChild(ov);
     var dz = byId('ratingDrop');
