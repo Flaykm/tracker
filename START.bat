@@ -30,7 +30,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-cd /d "%CORE%"
+rem pushd вместо cd: на сетевой папке (\\server\share) временно подключает её как диск
+pushd "%CORE%"
 
 echo.
 echo =============================================
@@ -62,6 +63,7 @@ echo   Ctrl+C для остановки сервера
 echo.
 
 "%PY%" "%CORE%\run.py"
+popd
 
 echo.
 echo Сервер остановлен.
