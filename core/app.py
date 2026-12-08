@@ -1428,6 +1428,27 @@ def create_app():
         return None
 
     @app.after_request
+    def _inject_ui_skin(resp):
+        # Два стиля интерфейса (core/static/UI_SPEC.md, «Два стиля»). В каждую HTML-страницу, включая
+        # страницы плагинов, перед </head> добавляются: ui_skin.js (синхронно, ставит
+        # <html data-ui-skin>), ui_skin_tokens.css (цвета нового стиля), icons.css и icons.js
+        # (иконки вместо эмодзи, только в новом стиле). Разметка страницы не меняется.
+        try:
+            if (resp.mimetype == 'text/html' and not resp.direct_passthrough
+                    and resp.status_code == 200 and not resp.is_streamed):
+                body = resp.get_data(as_text=True)
+                if '</head>' in body and '/static/ui_skin.js' not in body:
+                    v = app.config.get('STATIC_VERSION', '')
+                    tag = ('<script src="/static/ui_skin.js?v=%s"></script>'
+                           '<link rel="stylesheet" href="/static/ui_skin_tokens.css?v=%s">'
+                           '<link rel="stylesheet" href="/static/icons.css?v=%s">'
+                           '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v))
+                    resp.set_data(body.replace('</head>', tag + '</head>', 1))
+        except Exception:
+            pass
+        return resp
+
+    @app.after_request
     def _security_headers(resp):
         resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
         resp.headers.setdefault('X-Frame-Options', 'DENY')
@@ -1540,8 +1561,12 @@ def create_app():
             log_truncated = False
         today = date.today().strftime('%Y-%m-%d')
         tasks = []
+        # Комментарии проверки (tasks.folder) видит только администратор: остальным поле приходит пустым
+        _cm_admin = (u.get('role') == 'admin')
         for t in data['tasks']:
             tt = dict(t)
+            if not _cm_admin:
+                tt['folder'] = ''
             tt.pop('final_doc_path', None)
             tt.pop('final_doc_name', None)
             tt['overdue'] = _is_overdue(t, today)
@@ -2449,6 +2474,7 @@ def create_app():
                 names[r.get('username') or ''] = r.get('display_name') or r.get('username') or ''
         except Exception:
             pass
+        _hist_admin = (current_user(db) or {}).get('role') == 'admin'
         events = []
         for r in db.query("SELECT ts, username, kind, details FROM audit_log "
                           "WHERE entity='task' AND entity_id=? ORDER BY ts, id", (task_id,)):
@@ -2458,6 +2484,9 @@ def create_app():
                 det = {}
             un = r.get('username') or ''
             who = 'система' if (not un or un.startswith('system')) else names.get(un, un)
+            if not _hist_admin and isinstance(det, dict) and isinstance(det.get('changes'), list):
+                # Изменения комментариев (folder) в хронологии — только администратору
+                det['changes'] = [c for c in det['changes'] if not (isinstance(c, dict) and c.get('field') == 'folder')]
             events.append({'ts': r.get('ts') or '', 'kind': r.get('kind') or '', 'who': who,
                            'details': det if isinstance(det, dict) else {}})
         for x in db.query('SELECT * FROM task_extensions WHERE task_id=? ORDER BY extended_at', (task_id,)):
@@ -4258,7 +4287,8 @@ def create_app():
                 'completion_kind': ck, 'days_delta': dd,
                 'overdue': _is_overdue(t, today),
                 'description': t.get('description', ''),
-                'folder': t.get('folder', ''),
+                # Комментарии — только администратору, как в /api/tracker/state
+                'folder': t.get('folder', '') if (current_user(db) or {}).get('role') == 'admin' else '',
                 'orders': list(t.get('orders') or []),
                 'links': list(t.get('links') or []),
                 'extra_meta': list(t.get('extra_meta') or []),
