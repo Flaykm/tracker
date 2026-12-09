@@ -12,22 +12,26 @@
 первая непустая строка — заголовки, все столбцы и строки переносятся как есть
 (даты -> «дд.мм.гггг»), кроме столбцов «Номер» и «Дата обновления». Лист тоже
 необязателен. Сортировка, фильтры, порядок/скрытие столбцов и масштаб — на клиенте.
-Путь к файлу хранится в settings (ключ rating.xlsx_path), меняет его только
-администратор. Относительный путь считается от каталога core/.
-Файл перечитывается при изменении mtime/size, а также по кнопке «Обновить»
-(/data?refresh=1, мимо кеша); frontend опрашивает API, пока вкладка открыта. Разметка вкладки — в tracker.html.
+Данные хранятся в БД трекера: администратор загружает XLSX, файл разбирается и в одной
+транзакции заменяет данные в таблицах rating_*; сам файл попадает в архив rating_uploads
+(последние KEEP_UPLOADS, активная загрузка не удаляется), номер версии в rating_state растёт.
+Любую загрузку из архива можно снова сделать активной. Все серверы, работающие с одной БД,
+видят одни данные; frontend опрашивает /data?v=<версия>, сравнивается только номер версии.
+При первом запуске, если данных в БД нет, файл по старой настройке rating.xlsx_path
+(или по умолчанию) импортируется один раз. «Обновить» (/data?refresh=1) перечитывает БД мимо кеша.
+Разметка вкладки — в tracker.html.
 Таблица проектов только для чтения: правки вносятся в XLSX, трекер их не записывает.
 """
-__version__ = '1.6'
-__description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов из XLSX'
+__version__ = '1.7'
+__description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
+import hashlib
 import io
 import json
 import math
 import os
 import posixpath
 import re
-import secrets
 import threading
 import time
 import zipfile
@@ -44,14 +48,14 @@ LOAD_ANCHOR = (14, 7)             # тот же адрес: (строка, ст�
 PROJECTS_SHEET = 'Данные для расчета QlikSense'
 MAX_PROJECT_ROWS = 5000                # защита от огромного листа: лишние строки не отдаются
 MAX_PROJECT_COLS = 100
-SETTING_KEY = 'rating.xlsx_path'
+SETTING_KEY = 'rating.xlsx_path'       # старая настройка пути: нужна только для первичного импорта в БД
 DEFAULT_PATH = '../../tables/banks_by_season.xlsx'
 CORE_DIR = Path(__file__).resolve().parent.parent
 ALLOWED_EXT = ('.xlsx', '.xlsm')
 MAX_PATH_LEN = 1024
 MAX_UPLOAD = 10 * 1024 * 1024          # лимит загружаемого XLSX
 MAX_XML_PART = 64 * 1024 * 1024        # защита от zip-бомбы в резервном разборе
-UPLOAD_REL = 'uploads/rating/rating.xlsx'  # куда кладётся загруженный файл (от core/)
+KEEP_UPLOADS = 10                       # сколько загрузок хранится в архиве rating_uploads (активная — всегда)
 PROJECTS_SKIP_COLS = ('номер', 'дата обновления')  # столбцы листа проектов, которые не показываются
 ORDER_COL = '№'                          # добавляется первым: номер строки данных на листе (1 — первая под заголовками)
 FORCE_MIN_GAP = 2.0                    # кнопка «Обновить»: не чаще одного перечитывания файла за 2 с
@@ -388,41 +392,234 @@ def _parse(raw):
                          % type(first_err or e).__name__)
 
 
-def _load(resolved, force=False):
-    """Читает файл с кешем по (путь, mtime, size). Бросает ValueError с текстом для UI.
-    force=True (кнопка «Обновить») перечитывает файл мимо кеша, но не чаще FORCE_MIN_GAP."""
-    if resolved.suffix.lower() not in ALLOWED_EXT:
-        raise ValueError('Нужен файл .xlsx')
+# ---------------- хранение в БД ----------------
+# Таблица загружается в базу трекера: исходный файл — в архив rating_uploads, разобранные
+# данные — в rating_quarters/rating_scores/rating_load/rating_project_*. Активная загрузка и
+# номер версии — одна строка rating_state. Все серверы, работающие с одной БД (в т.ч. на
+# сетевой папке), видят одни и те же данные; опрос сравнивает только номер версии.
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS rating_uploads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        user_id TEXT DEFAULT '',
+        username TEXT DEFAULT '',
+        source TEXT DEFAULT 'upload',
+        content BLOB NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS rating_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        version INTEGER NOT NULL DEFAULT 0,
+        upload_id INTEGER,
+        activated_at TEXT DEFAULT '',
+        activated_by TEXT DEFAULT '',
+        load_error TEXT DEFAULT '',
+        projects_error TEXT DEFAULT '',
+        projects_total INTEGER DEFAULT 0)""",
+    "INSERT OR IGNORE INTO rating_state (id, version) VALUES (1, 0)",
+    "CREATE TABLE IF NOT EXISTS rating_quarters (pos INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS rating_scores (
+        row_pos INTEGER NOT NULL, bank TEXT NOT NULL, quarter_pos INTEGER NOT NULL, value REAL,
+        PRIMARY KEY (row_pos, quarter_pos))""",
+    """CREATE TABLE IF NOT EXISTS rating_load (
+        pos INTEGER PRIMARY KEY, bank TEXT NOT NULL, lead REAL NOT NULL, member REAL NOT NULL)""",
+    "CREATE TABLE IF NOT EXISTS rating_project_columns (pos INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS rating_project_cells (
+        row_pos INTEGER NOT NULL, col_pos INTEGER NOT NULL, value TEXT NOT NULL,
+        PRIMARY KEY (row_pos, col_pos))""",
+)
+_DATA_TABLES = ('rating_quarters', 'rating_scores', 'rating_load',
+                'rating_project_columns', 'rating_project_cells')
+NO_DATA_MSG = 'Таблица рейтинга ещё не загружена'
+
+
+def _now():
+    return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _fmt_ts(ts):
     try:
-        st = resolved.stat()
-    except FileNotFoundError:
-        raise ValueError('Файл таблицы не найден')
-    except OSError:
-        raise ValueError('Нет доступа к файлу таблицы')
-    if not resolved.is_file():
-        raise ValueError('Указанный путь не является файлом')
-    key = (str(resolved), st.st_mtime_ns, st.st_size)
+        return datetime.strptime(ts, '%Y-%m-%d %H:%M:%S').strftime('%d.%m.%Y %H:%M')
+    except (TypeError, ValueError):
+        return ts or ''
+
+
+def _backup_before_schema(db):
+    """Резервная копия БД рядом с файлом перед первым созданием таблиц рейтинга."""
+    try:
+        import sqlite3
+        src = Path(db.path)
+        if not src.exists() or src.stat().st_size == 0:
+            return
+        dst = src.with_name(src.stem + '.before_rating_db_' + datetime.now().strftime('%Y%m%d_%H%M%S') + src.suffix)
+        a, b = sqlite3.connect(str(src), timeout=30.0), sqlite3.connect(str(dst))
+        try:
+            a.backup(b)
+        finally:
+            b.close()
+            a.close()
+        print('[rating] резервная копия БД перед таблицами рейтинга: ' + dst.name)
+    except Exception as e:
+        print('[rating] backup before rating tables failed: %s' % e)
+
+
+def _ensure_schema(db):
+    have = {r['name'] for r in db.query("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'rating_state' in have:
+        return
+    _backup_before_schema(db)
+    with db.transaction() as tx:
+        for sql in _SCHEMA:
+            tx.exec(sql)
+    print('[rating] таблицы рейтинга созданы')
+
+
+def _write_data(tx, data):
+    """Заменяет разобранные данные в БД (внутри транзакции)."""
+    for t in _DATA_TABLES:
+        tx.exec('DELETE FROM ' + t)
+    for qi, name in enumerate(data['quarters']):
+        tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, name))
+    for ri, row in enumerate(data['rows']):
+        for qi, v in enumerate(row['values']):
+            tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
+                    (ri, row['bank'], qi, v))
+    ld = data.get('load') or {}
+    for i, r in enumerate(ld.get('rows') or []):
+        tx.exec('INSERT INTO rating_load (pos, bank, lead, member) VALUES (?,?,?,?)',
+                (i, r['bank'], r['lead'], r['member']))
+    pr = data.get('projects') or {}
+    for ci, name in enumerate(pr.get('columns') or []):
+        tx.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (ci, name))
+    for ri, cells in enumerate(pr.get('rows') or []):
+        for ci, v in enumerate(cells):
+            if v is not None:
+                tx.exec('INSERT INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
+                        (ri, ci, json.dumps(v, ensure_ascii=False)))
+    return (ld.get('error') or '', pr.get('error') or '', int(pr.get('total') or 0))
+
+
+def _activate(db, data, user, upload=None, upload_id=None, only_if_empty=False):
+    """Одна транзакция: (новая запись архива) + замена данных + version+1 + чистка архива.
+    upload — dict для новой записи архива; upload_id — уже существующая (откат).
+    only_if_empty — для первичного импорта: ничего не делать, если данные уже есть.
+    Возвращает (upload_id, version) или None, если only_if_empty и данные уже есть."""
+    uname = (user or {}).get('username', '') or ''
+    with db.transaction() as tx:
+        stt = tx.exec('SELECT version, upload_id FROM rating_state WHERE id=1').fetchone()
+        if only_if_empty and stt and stt[1] is not None:
+            return None
+        if upload is not None:
+            cur = tx.exec('INSERT INTO rating_uploads (file_name, size, sha256, uploaded_at, user_id, username, source, content) '
+                          'VALUES (?,?,?,?,?,?,?,?)',
+                          (upload['file_name'], len(upload['content']), upload['sha256'], _now(),
+                           str((user or {}).get('id') or ''), uname, upload.get('source', 'upload'), upload['content']))
+            upload_id = cur.lastrowid
+        load_err, proj_err, proj_total = _write_data(tx, data)
+        version = (stt[0] if stt else 0) + 1
+        tx.exec('UPDATE rating_state SET version=?, upload_id=?, activated_at=?, activated_by=?, load_error=?, '
+                'projects_error=?, projects_total=? WHERE id=1',
+                (version, upload_id, _now(), uname, load_err, proj_err, proj_total))
+        # архив: последние KEEP_UPLOADS загрузок, активная не удаляется никогда
+        tx.exec('DELETE FROM rating_uploads WHERE id<>? AND id NOT IN '
+                '(SELECT id FROM rating_uploads ORDER BY id DESC LIMIT ?)', (upload_id, KEEP_UPLOADS))
     with _LOCK:
-        if _CACHE['key'] == key:
+        _CACHE['key'] = None
+        _CACHE['data'] = None
+    return upload_id, version
+
+
+def _state(db):
+    return db.query_one('SELECT s.version, s.upload_id, s.activated_at, s.activated_by, s.load_error, '
+                        's.projects_error, s.projects_total, u.file_name, u.uploaded_at, u.username '
+                        'FROM rating_state s LEFT JOIN rating_uploads u ON u.id = s.upload_id WHERE s.id=1') or {}
+
+
+def _read_db(db, stt):
+    quarters = [r['name'] for r in db.query('SELECT name FROM rating_quarters ORDER BY pos')]
+    rows, cur = [], None
+    for r in db.query('SELECT row_pos, bank, quarter_pos, value FROM rating_scores ORDER BY row_pos, quarter_pos'):
+        if cur is None or cur['pos'] != r['row_pos']:
+            cur = {'pos': r['row_pos'], 'bank': r['bank'], 'values': [None] * len(quarters)}
+            rows.append(cur)
+        if r['quarter_pos'] < len(quarters):
+            cur['values'][r['quarter_pos']] = r['value']
+    rows = [{'bank': x['bank'], 'values': x['values']} for x in rows]
+    load_rows, seen, dups = [], set(), []
+    for r in db.query('SELECT bank, lead, member FROM rating_load ORDER BY pos'):
+        if r['bank'] in seen and r['bank'] not in dups:
+            dups.append(r['bank'])
+        seen.add(r['bank'])
+        load_rows.append({'bank': r['bank'], 'lead': r['lead'], 'member': r['member']})
+    cols = [r['name'] for r in db.query('SELECT name FROM rating_project_columns ORDER BY pos')]
+    prow, cur_i = [], None
+    for r in db.query('SELECT row_pos, col_pos, value FROM rating_project_cells ORDER BY row_pos, col_pos'):
+        if cur_i != r['row_pos']:
+            prow.append([None] * len(cols))
+            cur_i = r['row_pos']
+        if r['col_pos'] < len(cols):
+            prow[-1][r['col_pos']] = json.loads(r['value'])
+    perr = stt.get('projects_error') or ''
+    return {'quarters': quarters, 'rows': rows,
+            'load': {'rows': load_rows, 'duplicates': dups, 'error': stt.get('load_error') or ''},
+            'projects': {'columns': cols, 'rows': prow, 'total': int(stt.get('projects_total') or 0), 'error': perr},
+            'version': str(stt['version']), 'updated_at': _fmt_ts(stt.get('activated_at')),
+            'source_file': stt.get('file_name') or '', 'activated_by': stt.get('activated_by') or ''}
+
+
+def _load(db, force=False):
+    """Данные активной загрузки из БД с кешем в памяти по номеру версии.
+    force=True (кнопка «Обновить») перечитывает БД мимо кеша, но не чаще FORCE_MIN_GAP.
+    ValueError — данных ещё нет."""
+    stt = _state(db)
+    if not stt or stt.get('upload_id') is None:
+        raise ValueError(NO_DATA_MSG)
+    key = stt['version']
+    with _LOCK:
+        if _CACHE['key'] == key and _CACHE['data'] is not None:
             if not force or time.monotonic() - _CACHE.get('forced_at', 0.0) < FORCE_MIN_GAP:
                 return _CACHE['data']
         if force:
             _CACHE['forced_at'] = time.monotonic()
-    try:
-        raw = resolved.read_bytes()  # копия в память: файл может быть открыт в Excel
-    except OSError:
-        raise ValueError('Не удалось прочитать файл таблицы (возможно, он занят)')
-    data = _parse(raw)
-    data['version'] = '%d-%d' % (st.st_mtime_ns, st.st_size)
-    data['updated_at'] = datetime.fromtimestamp(st.st_mtime).strftime('%d.%m.%Y %H:%M')
+    data = _read_db(db, stt)
     with _LOCK:
         _CACHE['key'] = key
         _CACHE['data'] = data
     return data
 
 
+def _initial_import(db):
+    """Один раз: если в БД ещё нет данных рейтинга, импортирует файл по старой настройке пути
+    (rating.xlsx_path или путь по умолчанию). Ошибка импорта не мешает запуску."""
+    try:
+        stt = _state(db)
+        if stt.get('upload_id') is not None:
+            return
+        path_str = (db.get_setting(SETTING_KEY, '') or '').strip() or DEFAULT_PATH
+        p = _resolve(path_str)
+        if p.suffix.lower() not in ALLOWED_EXT or not p.is_file():
+            print('[rating] первичный импорт: файл не найден (%s), таблицу нужно загрузить вручную' % p)
+            return
+        raw = p.read_bytes()
+        data = _parse(raw)
+        res = _activate(db, data, {'username': 'импорт при запуске'},
+                        upload={'file_name': p.name[:255], 'content': raw,
+                                'sha256': hashlib.sha256(raw).hexdigest(), 'source': 'import'},
+                        only_if_empty=True)
+        if res:
+            print('[rating] первичный импорт: %s -> БД (банков %d, кварталов %d)'
+                  % (p.name, len(data['rows']), len(data['quarters'])))
+    except ValueError as e:
+        print('[rating] первичный импорт: файл не разобран: %s' % e)
+    except Exception as e:
+        print('[rating] первичный импорт не удался: %s: %s' % (type(e).__name__, e))
+
+
 def register(app, db, hooks):
     print('[rating] v' + __version__ + ' · ' + __description__)
+    _ensure_schema(db)
+    _initial_import(db)
 
     @app.route('/plugins-assets/rating.js', methods=['GET'])
     def _rating_js():
@@ -437,73 +634,45 @@ def register(app, db, hooks):
         except Exception:
             return None
 
-    def _path_setting():
-        v = (db.get_setting(SETTING_KEY, '') or '').strip()
-        return v or DEFAULT_PATH
+    def _admin(msg):
+        u = _user()
+        if not u:
+            return None, (jsonify({'success': False, 'error': 'auth'}), 401)
+        if u.get('role') != 'admin':
+            return None, (jsonify({'success': False, 'error': msg}), 403)
+        return u, None
 
     @app.route('/api/plugins/rating/data', methods=['GET'])
     def _rating_data():
         u = _user()
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
-        is_admin = u.get('role') == 'admin'
-        path_str = _path_setting()
-        out = {'success': True, 'can_edit_path': is_admin}
-        if is_admin:
-            out['path'] = path_str
-            try:
-                out['resolved_path'] = str(_resolve(path_str))
-            except Exception:
-                out['resolved_path'] = ''
+        out = {'success': True, 'can_upload': u.get('role') == 'admin'}
         try:
             refresh = request.args.get('refresh') == '1'
-            data = _load(_resolve(path_str), force=refresh)
-            if not refresh and request.args.get('v') and request.args.get('v') == data['version']:
-                # у клиента уже эта версия файла: таблицу проектов (сотни КБ) не пересылаем
-                out.update(unchanged=True, version=data['version'], updated_at=data['updated_at'])
-                return jsonify(out)
+            known = request.args.get('v')
+            if known and not refresh:
+                stt = _state(db)  # дешёвая проверка: только номер версии
+                if stt.get('upload_id') is not None and str(stt['version']) == known:
+                    out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')),
+                               source_file=stt.get('file_name') or '', activated_by=stt.get('activated_by') or '')
+                    return jsonify(out)
+            data = _load(db, force=refresh)
             out.update(quarters=data['quarters'], rows=data['rows'], load=data.get('load'),
-                       projects=data.get('projects'),
-                       version=data['version'], updated_at=data['updated_at'])
+                       projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
+                       source_file=data['source_file'], activated_by=data['activated_by'])
         except ValueError as e:
             out.update(quarters=[], rows=[], version='', file_error=str(e))
-        except Exception:
-            out.update(quarters=[], rows=[], version='', file_error='Ошибка чтения таблицы')
+        except Exception as e:
+            print('[rating] data: %s: %s' % (type(e).__name__, e))
+            out.update(quarters=[], rows=[], version='', file_error='Ошибка чтения таблицы из базы')
         return jsonify(out)
-
-    @app.route('/api/plugins/rating/path', methods=['POST'])
-    def _rating_path():
-        u = _user()
-        if not u:
-            return jsonify({'success': False, 'error': 'auth'}), 401
-        if u.get('role') != 'admin':
-            return jsonify({'success': False, 'error': 'Путь к таблице может менять только администратор'}), 403
-        body = request.get_json(silent=True) or {}
-        path_str = str(body.get('path') or '').strip().strip('"').strip()
-        if not path_str:
-            return jsonify({'success': False, 'error': 'Укажите путь к файлу'}), 400
-        if len(path_str) > MAX_PATH_LEN or '\x00' in path_str:
-            return jsonify({'success': False, 'error': 'Некорректный путь'}), 400
-        try:
-            resolved = _resolve(path_str)
-            data = _load(resolved)
-        except ValueError as e:
-            return jsonify({'success': False, 'error': str(e)}), 400
-        except Exception:
-            return jsonify({'success': False, 'error': 'Некорректный путь'}), 400
-        old = _path_setting()
-        db.set_setting(SETTING_KEY, path_str)
-        _audit(u, 'update', 'rating_path', {'old': old, 'new': path_str})
-        return jsonify({'success': True, 'path': path_str, 'resolved_path': str(resolved),
-                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
 
     @app.route('/api/plugins/rating/upload', methods=['POST'])
     def _rating_upload():
-        u = _user()
-        if not u:
-            return jsonify({'success': False, 'error': 'auth'}), 401
-        if u.get('role') != 'admin':
-            return jsonify({'success': False, 'error': 'Загружать таблицу может только администратор'}), 403
+        u, err = _admin('Загружать таблицу может только администратор')
+        if err:
+            return err
         if request.content_length and request.content_length > MAX_UPLOAD + 256 * 1024:
             return jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400
         f = request.files.get('file')
@@ -519,33 +688,60 @@ def register(app, db, hooks):
             data = _parse(raw)
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
-        dest = _resolve(UPLOAD_REL)
-        tmp = dest.with_name('.rating_' + secrets.token_hex(6) + '.tmp')
+        sha = hashlib.sha256(raw).hexdigest()
         try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_bytes(raw)
-            os.replace(str(tmp), str(dest))
-        except OSError as e:
-            print('[rating] upload save: ' + str(e))
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-            return jsonify({'success': False, 'error': 'Не удалось сохранить файл на сервере'}), 500
-        old = _path_setting()
-        db.set_setting(SETTING_KEY, UPLOAD_REL)
-        with _LOCK:
-            _CACHE['key'] = None
-        _audit(u, 'upload', 'rating_file', {'old_path': old, 'new_path': UPLOAD_REL,
-                                            'file': name, 'size': len(raw)})
-        return jsonify({'success': True, 'path': UPLOAD_REL, 'resolved_path': str(dest), 'file': name,
+            upload_id, version = _activate(db, data, u, upload={'file_name': name, 'content': raw, 'sha256': sha})
+        except Exception as e:
+            print('[rating] upload save: %s: %s' % (type(e).__name__, e))
+            return jsonify({'success': False, 'error': 'Не удалось сохранить таблицу в базу'}), 500
+        _audit(u, 'upload', upload_id, {'file': name, 'size': len(raw), 'sha256': sha, 'version': version})
+        return jsonify({'success': True, 'file': name, 'upload_id': upload_id, 'version': str(version),
                         'quarters': len(data['quarters']), 'banks': len(data['rows'])})
 
-    def _audit(u, kind, entity, details):
+    @app.route('/api/plugins/rating/uploads', methods=['GET'])
+    def _rating_uploads():
+        u, err = _admin('История загрузок доступна только администратору')
+        if err:
+            return err
+        stt = _state(db)
+        items = [{'id': r['id'], 'file': r['file_name'], 'size': r['size'], 'uploaded_at': _fmt_ts(r['uploaded_at']),
+                  'username': r['username'] or '', 'source': r['source'] or 'upload',
+                  'active': r['id'] == stt.get('upload_id')}
+                 for r in db.query('SELECT id, file_name, size, uploaded_at, username, source FROM rating_uploads ORDER BY id DESC')]
+        return jsonify({'success': True, 'items': items, 'keep': KEEP_UPLOADS})
+
+    @app.route('/api/plugins/rating/uploads/activate', methods=['POST'])
+    def _rating_activate():
+        u, err = _admin('Менять активную загрузку может только администратор')
+        if err:
+            return err
+        body = request.get_json(silent=True) or {}
+        try:
+            uid = int(body.get('id'))
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'Некорректный номер загрузки'}), 400
+        row = db.query_one('SELECT id, file_name, content FROM rating_uploads WHERE id=?', (uid,))
+        if not row:
+            return jsonify({'success': False, 'error': 'Загрузка не найдена (возможно, удалена из архива)'}), 404
+        try:
+            data = _parse(bytes(row['content']))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': 'Архивный файл не разобран: ' + str(e)}), 400
+        old = _state(db).get('upload_id')
+        try:
+            _, version = _activate(db, data, u, upload_id=uid)
+        except Exception as e:
+            print('[rating] activate: %s: %s' % (type(e).__name__, e))
+            return jsonify({'success': False, 'error': 'Не удалось переключить загрузку'}), 500
+        _audit(u, 'activate', uid, {'file': row['file_name'], 'previous_upload_id': old, 'version': version})
+        return jsonify({'success': True, 'file': row['file_name'], 'version': str(version),
+                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
+
+    def _audit(u, kind, upload_id, details):
         try:
             db.exec('INSERT INTO audit_log (ts, user_id, username, kind, entity, entity_id, details) VALUES (?,?,?,?,?,?,?)',
-                    (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), u.get('id'), u.get('username', ''),
-                     kind, entity, SETTING_KEY, json.dumps(details, ensure_ascii=False)))
+                    (_now(), u.get('id'), u.get('username', ''), kind, 'rating_upload', str(upload_id),
+                     json.dumps(details, ensure_ascii=False)))
         except Exception as _e:
             print('[rating] audit: ' + str(_e))
 
@@ -661,6 +857,15 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-modal-box{background:var(--trk-modal-bg,var(--trk-card-bg));border:1px solid var(--trk-card-border);border-radius:var(--trk-radius,16px);padding:18px 20px;width:min(520px,100%);box-shadow:0 12px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:12px}',
       '#panel-rating .rt-modal-head{display:flex;justify-content:space-between;align-items:center;gap:12px}',
       '#panel-rating .rt-modal-title{font-weight:700;font-size:1.05rem;color:var(--trk-text)}',
+      '#panel-rating .rt-hist{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--trk-card-border);padding-top:10px}',
+      '#panel-rating .rt-hist-title{font-weight:600;color:var(--trk-text)}',
+      '#panel-rating .rt-hist-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto}',
+      '#panel-rating .rt-hist-row{display:flex;align-items:center;gap:10px;padding:6px 8px;border:1px solid var(--trk-card-border);border-radius:10px}',
+      '#panel-rating .rt-hist-row.active{border-color:var(--ui-forest, #2563eb)}',
+      '#panel-rating .rt-hist-main{flex:1;min-width:0}',
+      '#panel-rating .rt-hist-file{color:var(--trk-text);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '#panel-rating .rt-hist-badge{font-size:12px;font-weight:600;color:var(--ui-forest, #2563eb);white-space:nowrap}',
+      '#panel-rating .rt-hist-act{font-size:12px;padding:4px 10px;white-space:nowrap}',
       '#panel-rating .rt-modal-x{background:none;border:0;font-size:24px;line-height:1;color:var(--trk-meta);cursor:pointer;padding:0 4px}',
       '#panel-rating .rt-drop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:30px 16px;border:2px dashed var(--trk-input-border);border-radius:12px;cursor:pointer;text-align:center;color:var(--trk-text);transition:border-color .15s,background .15s}',
       '#panel-rating .rt-drop:focus-visible{outline:2px solid var(--ui-accent, #2e9e4f);outline-offset:2px}',
@@ -1648,17 +1853,18 @@ var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" s
 var ICON_REFRESH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 function renderMeta(){
     var m = byId('ratingMeta');
-    if (m) m.textContent = st.data && st.data.updated_at ? 'Последнее обновление: ' + st.data.updated_at : '';
+    if (m) m.textContent = st.data && st.data.updated_at ? 'Последнее обновление: ' + st.data.updated_at +
+        (st.data.source_file ? ' · ' + st.data.source_file : '') + (st.data.activated_by ? ' (' + st.data.activated_by + ')' : '') : '';
     var tools = byId('ratingTools');
     if (!tools) return;
     if (!byId('ratingRefresh')) {  // справа в шапке: квадратные кнопки-значки, подпись — в title/aria-label
         tools.innerHTML = '<button type="button" class="rt-ibtn" id="ratingUploadOpen" hidden aria-label="Загрузить файл таблицы">' + ICON_UPLOAD + '</button>' +
-            '<button type="button" class="rt-ibtn" id="ratingRefresh" aria-label="Обновить данные из файла" title="Обновить: перечитать файл таблицы, графики и таблицу">' + ICON_REFRESH + '</button>';
+            '<button type="button" class="rt-ibtn" id="ratingRefresh" aria-label="Обновить данные" title="Обновить: перечитать данные из базы, графики и таблицу">' + ICON_REFRESH + '</button>';
     }
     var up = byId('ratingUploadOpen'), d = st.data;
     if (!up) return;
-    up.hidden = !(d && d.can_edit_path);  // загрузка — только admin
-    up.title = 'Загрузить файл .xlsx с компьютера' + (d && d.resolved_path ? '\nСейчас читается: ' + d.resolved_path : '');
+    up.hidden = !(d && d.can_upload);  // загрузка и история загрузок — только admin
+    up.title = 'Загрузить файл .xlsx и история загрузок' + (d && d.source_file ? '\nСейчас активна: ' + d.source_file : '');
 }
 
 function applyData(d, force){
@@ -1675,9 +1881,9 @@ function load(force){
         .then(function(r){ return r.json(); })
         .then(function(d){
             if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
-            if (d.unchanged) {  // файл не менялся: обновляем только служебные поля
+            if (d.unchanged) {  // версия данных в БД та же: обновляем только служебные поля
                 if (st.data && d.version === st.version) {
-                    ['can_edit_path', 'path', 'resolved_path', 'updated_at'].forEach(function(k){
+                    ['can_upload', 'updated_at', 'source_file', 'activated_by'].forEach(function(k){
                         if (k in d) st.data[k] = d[k]; else delete st.data[k];
                     });
                     renderMeta();
@@ -1691,7 +1897,7 @@ function load(force){
         })
         .then(function(){ st.busy = false; if (st.again) { st.again = false; load(true); } });
 }
-/* кнопка «Обновить»: перечитать файл на сервере мимо кеша и перерисовать всё */
+/* кнопка «Обновить»: перечитать данные из БД мимо кеша сервера и перерисовать всё */
 function refreshNow(){
     if (st.refreshing) return;
     st.refreshing = true;
@@ -1702,7 +1908,7 @@ function refreshNow(){
         .then(function(d){
             if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
             applyData(d, true);
-            if (window.trkNotify) window.trkNotify(d.file_error ? '❌ ' + d.file_error : '✅ Данные перечитаны из файла (изменён ' + (d.updated_at || '—') + ')', d.file_error ? 'error' : 'success');
+            if (window.trkNotify) window.trkNotify(d.file_error ? '❌ ' + d.file_error : '✅ Данные обновлены (загрузка от ' + (d.updated_at || '—') + ')', d.file_error ? 'error' : 'success');
         })
         .catch(function(e){ if (window.trkNotify) window.trkNotify('❌ ' + (e.message || e), 'error'); })
         .then(function(){
@@ -1727,11 +1933,53 @@ function openUpload(){
         '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
         '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
         '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
-        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР» (таблица с ячейки H15), для таблицы проектов — «Данные для расчета QlikSense». Размер до 10 МБ. Файл сохранится на сервере, и раздел будет показывать данные из него.</div>' +
-        '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div></div>';
+        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР» (таблица с ячейки H15), для таблицы проектов — «Данные для расчета QlikSense». Размер до 10 МБ. Данные сохранятся в базе трекера и сразу станут видны всем, кто работает с этой базой; прежние данные заменяются.</div>' +
+        '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div>' +
+        '<div class="rt-hist"><div class="rt-hist-title">История загрузок</div><div id="ratingHist" class="rt-hist-list"><div class="rt-meta">Загрузка…</div></div></div></div>';
     p.appendChild(ov);
     var dz = byId('ratingDrop');
     if (dz) dz.focus();
+    loadHistory();
+}
+function fmtSize(n){ return n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ'; }
+function loadHistory(){
+    var box = byId('ratingHist');
+    if (!box) return;
+    fetch('/api/plugins/rating/uploads', { credentials: 'same-origin', cache: 'no-store' })
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+            var b = byId('ratingHist');
+            if (!b) return;
+            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка');
+            if (!d.items.length) { b.innerHTML = '<div class="rt-meta">Загрузок ещё не было</div>'; return; }
+            b.innerHTML = d.items.map(function(it){
+                var who = it.source === 'import' ? 'импорт при запуске' : (it.username || '—');
+                return '<div class="rt-hist-row' + (it.active ? ' active' : '') + '">' +
+                    '<div class="rt-hist-main"><div class="rt-hist-file" title="' + esc(it.file) + '">' + esc(it.file) + '</div>' +
+                    '<div class="rt-meta">' + esc(it.uploaded_at) + ' · ' + esc(who) + ' · ' + fmtSize(it.size) + '</div></div>' +
+                    (it.active ? '<span class="rt-hist-badge">Активна</span>'
+                               : '<button type="button" class="btn rt-hist-act" data-upload-id="' + it.id + '">Сделать активной</button>') +
+                    '</div>';
+            }).join('') + '<div class="rt-meta">Хранятся последние ' + d.keep + ' загрузок.</div>';
+        })
+        .catch(function(e){ var b = byId('ratingHist'); if (b) b.innerHTML = '<div class="rt-meta">❌ ' + esc(e.message || String(e)) + '</div>'; });
+}
+function activateUpload(id, btn){
+    if (st.uploading) return;
+    if (!window.confirm('Сделать эту загрузку активной? Текущие данные раздела будут заменены данными из неё.')) return;
+    st.uploading = true;
+    if (btn) btn.disabled = true;
+    setUploadStatus('Переключение…', false);
+    window.trkApiJson('/api/plugins/rating/uploads/activate', { method: 'POST', body: JSON.stringify({ id: id }),
+                       headers: { 'Content-Type': 'application/json' }, label: 'Переключение загрузки' })
+        .then(function(r){
+            if (!r.success) throw new Error(r.error || 'Ошибка');
+            setUploadStatus('', false);
+            if (window.trkNotify) window.trkNotify('✅ Активна загрузка «' + r.file + '»: банков ' + r.banks + ', кварталов ' + r.quarters, 'success');
+            load(true);
+        })
+        .catch(function(err){ setUploadStatus('❌ ' + (err && err.message || err), true); })
+        .then(function(){ st.uploading = false; loadHistory(); });
 }
 function closeUpload(){
     if (st.uploading) return;
@@ -1830,6 +2078,8 @@ document.addEventListener('click', function(e){
     if (e.target.closest('.tracker-tab[data-tab]')) { closePop(false); hideTip(); }
     if (e.target.closest('#ratingRefresh')) { refreshNow(); return; }
     if (e.target.closest('#ratingUploadOpen')) { openUpload(); return; }
+    var ab = e.target.closest('.rt-hist-act');
+    if (ab) { activateUpload(+ab.getAttribute('data-upload-id'), ab); return; }
     if (e.target.closest('#ratingUploadClose') || (e.target.id === 'ratingUploadModal')) { closeUpload(); return; }
     if (e.target.closest('#rpCollapse')) { toggleCollapse(); return; }
 });
