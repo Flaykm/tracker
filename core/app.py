@@ -30,6 +30,21 @@ from plugins_loader import load_plugins, HookRegistry
 BASE_DIR = Path(__file__).parent
 # === build v1.0.4 ===
 CONFIG_PATH = BASE_DIR / 'config.json'
+RELEASE_PATH = BASE_DIR / 'release.json'
+
+
+def _read_release_version():
+    """Версия копии из core/release.json или None (запуск из git, без релиза)."""
+    try:
+        v = str(json.loads(RELEASE_PATH.read_text(encoding='utf-8')).get('version') or '').strip()
+        return v or None
+    except Exception:
+        return None
+
+
+def _vtuple(v):
+    import re as _re
+    return tuple(int(x) for x in _re.findall(r'\d+', str(v or '')))
 
 STATUS_LABELS = {
     'planned':     '📝 Запланировано',
@@ -1049,6 +1064,41 @@ def create_app():
 
     db = TrackerDB(cfg['db_path'])
 
+    # Защита общей БД от устаревших копий (core/SPEC.md, «Обновление из сетевой папки»).
+    # Версия копии — core/release.json (пишет self_update.py / build_release.py). Копия
+    # с самой новой версией поднимает в БД settings['app.min_version']; копия старее
+    # этой отметки не сохраняет изменения (409 outdated_client) и показывает баннер.
+    # Без release.json (запуск из git) проверка не действует.
+    _release_version = _read_release_version()
+    app.config['RELEASE_VERSION'] = _release_version
+    if _release_version:
+        try:
+            _min_v = db.get_setting('app.min_version')
+            if not _min_v or _vtuple(_release_version) > _vtuple(_min_v):
+                db.set_setting('app.min_version', _release_version)
+            elif _vtuple(_release_version) < _vtuple(_min_v):
+                print(f'[!] Общая база уже работает с версией {_min_v}, у вас {_release_version}. '
+                      'Изменения сохраняться не будут: закройте трекер и запустите START.bat заново.')
+        except Exception as _e:
+            print(f'[release] не удалось проверить версию в БД: {_e}')
+    def _outdated_min_version():
+        """Версия из БД, если она новее этой копии, иначе None.
+
+        Без кеша: читается при каждом сохранении и открытии страницы. Иначе копия,
+        запущенная до выхода новой версии, ещё какое-то время писала бы в базу.
+        Запрос — одна строка из settings, на фоне самого сохранения он незаметен.
+        """
+        if not _release_version:
+            return None
+        try:
+            mv = db.get_setting('app.min_version')
+        except Exception:
+            return None
+        if mv and _vtuple(mv) > _vtuple(_release_version):
+            return mv
+        return None
+    app.config['OUTDATED_MIN_VERSION'] = _outdated_min_version
+
     if not db.users_list():
         admin_pwd = secrets.token_urlsafe(10)
         # PATCH v2: hash_kody (кириллица)
@@ -1425,6 +1475,14 @@ def create_app():
                 if _gu and _gu.get('role') == GUEST_ROLE and request.path not in _GUEST_POST_OK:
                     return jsonify({'success': False, 'error': 'Гость может только просматривать данные',
                                     'code': 'guest_readonly'}), 403
+            if request.path.startswith('/api/') and request.path not in _GUEST_POST_OK:
+                _mv = _outdated_min_version()
+                if _mv:
+                    return jsonify({'success': False, 'code': 'outdated_client', 'min_version': _mv,
+                                    'version': _release_version,
+                                    'error': f'Вышла новая версия трекера ({_mv}), изменения не сохранены. '
+                                             'Закройте окно трекера и запустите START.bat заново: '
+                                             'обновление установится автоматически.'}), 409
         return None
 
     @app.after_request
@@ -1444,6 +1502,19 @@ def create_app():
                            '<link rel="stylesheet" href="/static/icons.css?v=%s">'
                            '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v))
                     resp.set_data(body.replace('</head>', tag + '</head>', 1))
+                    _mv = _outdated_min_version()
+                    if _mv:
+                        body = resp.get_data(as_text=True)
+                        i = body.find('<body')
+                        j = body.find('>', i) if i >= 0 else -1
+                        if j > 0:
+                            banner = ('<div id="trkOutdated" role="alert" style="position:sticky;top:0;'
+                                      'z-index:100000;padding:10px 16px;background:#f26a35;color:#fff;'
+                                      'font:600 14px/1.4 Inter,Segoe UI,sans-serif;text-align:center">'
+                                      'Вышла новая версия трекера (%s), у вас %s. Изменения не сохраняются: '
+                                      'закройте окно трекера и запустите START.bat заново, обновление '
+                                      'установится автоматически.</div>' % (_mv, _release_version))
+                            resp.set_data(body[:j + 1] + banner + body[j + 1:])
         except Exception:
             pass
         return resp
@@ -4776,6 +4847,16 @@ def create_app():
         )
         _audit(db, u, 'update', 'user', u['id'], {'kody_changed': True})
         return jsonify({'success': True})
+
+    @app.route('/api/app/version', methods=['GET'])
+    @login_required
+    def api_app_version():
+        try:
+            mv = db.get_setting('app.min_version')
+        except Exception:
+            mv = None
+        return jsonify({'success': True, 'version': _release_version, 'min_version': mv,
+                        'outdated': bool(_outdated_min_version())})
 
     @app.route('/api/settings/db_info', methods=['GET'])
     @login_required

@@ -176,7 +176,7 @@ function apiJson(url, options) {
         if (!r.ok) {
             return r.text().then(function(t) {
                 var msg = 'HTTP ' + r.status;
-                try { var j = JSON.parse(t); if (j && j.error) msg += ' — ' + j.error; }
+                try { var j = JSON.parse(t); if (j && j.code === 'outdated_client') msg = j.error; else if (j && j.error) msg += ' — ' + j.error; }
                 catch (e) { if (t) msg += ' — ' + t.slice(0, 200); }
                 throw new Error(msg);
             });
