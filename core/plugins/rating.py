@@ -31,8 +31,11 @@ v1.9: рейтинг считается в трекере. Итог кварта
 формуле» заполняет итоги по формуле. При загрузке XLSX администратор выбирает, какие элементы
 (листы) заменить. Выгрузка — одна кнопка: выбранные элементы одной книгой в раскладке исходного файла
 (/export?parts=scores,load,projects,staff).
+v1.10: рейтинг вручную не правится. Итоги кварталов, за которые есть проекты в «Таблице текущих проектов»,
+пересчитываются сервером в той же транзакции при любом изменении таблицы проектов, численности или
+загрузке файла (_recalc). Кварталы без проектов сохраняют значения из файла (новый квартал — пусто).
 """
-__version__ = '1.9'
+__version__ = '1.10'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
 import copy
@@ -69,6 +72,7 @@ PARTS = ('scores', 'load', 'projects', 'staff')
 PART_LABELS = {'scores': 'Рейтинг ТБ', 'load': 'Количество текущих проектов ТБ',
                'projects': 'Таблица текущих проектов', 'staff': 'Штатная численность'}
 MAX_QUARTERS = 200
+CALC_SETTING = 'rating.auto_calc_v110'   # отметка: разовый пересчёт рейтинга по формуле выполнен
 MAX_QUARTER_NAME = 40
 MAX_PROJECT_ROWS = 5000                # защита от огромного листа: лишние строки не отдаются
 MAX_PROJECT_COLS = 100
@@ -387,6 +391,50 @@ def _points(columns, rows, banks):
     return out, ''
 
 
+def _tx_projects(tx):
+    cols = [r[0] for r in tx.exec('SELECT name FROM rating_project_columns ORDER BY pos').fetchall()]
+    rows, cur = [], None
+    for rp, cp, v in tx.exec('SELECT row_pos, col_pos, value FROM rating_project_cells ORDER BY row_pos, col_pos').fetchall():
+        if cur != rp:
+            rows.append([None] * len(cols))
+            cur = rp
+        if cp < len(cols):
+            rows[-1][cp] = json.loads(v)
+    return cols, rows
+
+
+def _recalc(tx):
+    """Итоговый рейтинг по формуле (внутри транзакции): для каждого квартала, за который в таблице
+    проектов есть строки, балл ТБ = сумма баллов ТБ × 1/EXP(численность / максимум за квартал).
+    Банк без численности получает пусто. Кварталы без проектов не меняются (значения из файла).
+    Возвращает список изменений для журнала."""
+    quarters = [r[0] for r in tx.exec('SELECT name FROM rating_quarters ORDER BY pos').fetchall()]
+    banks = _bank_list(tx)
+    if not quarters or not banks:
+        return []
+    cols, rows = _tx_projects(tx)
+    points, _err = _points(cols, rows, banks)
+    if not points:
+        return []
+    staff = {}
+    for q, b, v in tx.exec('SELECT quarter, bank, value FROM rating_staff').fetchall():
+        staff.setdefault(q, {})[b] = v
+    old = {(b, qp): v for b, qp, v in tx.exec('SELECT bank, quarter_pos, value FROM rating_scores').fetchall()}
+    changes = []
+    for qi, q in enumerate(quarters):
+        pq = points.get(_norm(q))
+        if not pq:
+            continue
+        co = _coef({b: v for b, v in (staff.get(q) or {}).items() if b in banks})
+        for b in banks:
+            v = (pq['banks'].get(b) or 0.0) * co[b] if b in co else None
+            ov = old.get((b, qi))
+            if (ov is None) != (v is None) or (v is not None and abs(ov - v) > 1e-9):
+                tx.exec('UPDATE rating_scores SET value=? WHERE bank=? AND quarter_pos=?', (v, b, qi))
+                changes.append({'bank': b, 'quarter': q, 'field': 'рейтинг (по формуле)', 'old': ov, 'new': v})
+    return changes
+
+
 def _rows_to_data(rows):
     """Строки листа (кортежи значений, первая — заголовок) -> {'quarters', 'rows'}."""
     it = iter(rows)
@@ -641,6 +689,7 @@ def _ensure_schema(db):
         print('[rating] таблицы рейтинга созданы')
     _migrate(db)
     _migrate_19(db)
+    _migrate_110(db)
 
 
 def _cols(db_or_tx, table):
@@ -702,6 +751,21 @@ def _migrate_19(db):
         _CACHE['key'] = None
         _CACHE['data'] = None
     print('[rating] таблицы рейтинга обновлены до v1.9 (численность по кварталам)')
+
+
+def _migrate_110(db):
+    """v1.10: рейтинг всегда считается по формуле — один раз пересчитать сохранённые итоги."""
+    if db.get_setting(CALC_SETTING):
+        return
+    with db.transaction() as tx:
+        if tx.exec('SELECT value FROM settings WHERE key=?', (CALC_SETTING,)).fetchone():
+            return
+        if _recalc(tx):
+            tx.exec('UPDATE rating_state SET version=version+1 WHERE id=1')
+        tx.exec('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', (CALC_SETTING, '1'))
+    with _LOCK:
+        _CACHE['key'] = None
+        _CACHE['data'] = None
 
 
 def _bank_list(tx):
@@ -786,6 +850,7 @@ def _write_data(tx, data):
                     tx.exec('INSERT OR REPLACE INTO rating_staff (quarter, bank, value) VALUES (?,?,?)',
                             (q, b, src[_norm(b)]))
     _fill_staff(tx, (stf or {}).get('base'))
+    _recalc(tx)
     return upd
 
 
@@ -1017,11 +1082,12 @@ def _edit(db, user, base_version, apply, allow_empty=False):
 
 
 def _apply_rating(body):
-    """Окно правки рейтинга: весь набор кварталов, численность и итоговые баллы сразу.
-    body: quarters — названия по порядку (новые сверху); banks — банки (как в БД, не меняются);
-    scores / staff — [банк][квартал]. Квартал, которого нет в списке, удаляется вместе с численностью."""
+    """Окно правки рейтинга: набор кварталов и численность сразу. Итоговые баллы клиент не передаёт
+    (v1.10): у прежних кварталов они сохраняются по названию, у новых пусто, затем _recalc считает
+    их по формуле. body: quarters — названия по порядку (новые сверху); banks — банки (как в БД);
+    staff — [банк][квартал]. Квартал, которого нет в списке, удаляется вместе с численностью."""
     quarters, banks = body.get('quarters'), body.get('banks')
-    scores, staff = body.get('scores'), body.get('staff')
+    staff = body.get('staff')
     if not isinstance(quarters, list) or not isinstance(banks, list) or len(quarters) > MAX_QUARTERS:
         raise ValueError('Некорректный формат данных рейтинга')
     names, seen = [], set()
@@ -1040,7 +1106,6 @@ def _apply_rating(body):
         if not isinstance(m, list) or len(m) != len(banks) or not all(isinstance(r, list) and len(r) == len(names) for r in m):
             raise ValueError('Некорректный формат данных рейтинга (' + what + ')')
         return m
-    matrix(scores, 'баллы')
     matrix(staff, 'численность')
 
     def apply(tx):
@@ -1057,7 +1122,7 @@ def _apply_rating(body):
         new_s, new_st, changes = {}, {}, []
         for bi, b in enumerate(expected):
             for qi, q in enumerate(names):
-                new_s[(b, q)] = _edit_num(scores[bi][qi], b + ', ' + q + ', рейтинг')
+                new_s[(b, q)] = old_s.get((b, q))
                 v = _edit_num(staff[bi][qi], b + ', ' + q + ', численность')
                 if v is not None and v < 0:
                     raise ValueError(b + ', ' + q + ': численность не может быть отрицательной')
@@ -1068,9 +1133,6 @@ def _apply_rating(body):
         for q in old_q:
             if q not in names:
                 changes.append({'quarter': q, 'change': 'квартал удалён'})
-        for (b, q), v in new_s.items():
-            if q in old_q and old_s.get((b, q)) != v:
-                changes.append({'bank': b, 'quarter': q, 'field': 'рейтинг', 'old': old_s.get((b, q)), 'new': v})
         for (b, q), v in new_st.items():
             if old_st.get((b, q), 'нет') != v and (q in old_q or v is not None):
                 changes.append({'bank': b, 'quarter': q, 'field': 'численность', 'old': old_st.get((b, q)), 'new': v})
@@ -1091,7 +1153,7 @@ def _apply_rating(body):
         for q in old_q:
             if q not in names:
                 tx.exec('DELETE FROM rating_staff WHERE quarter=?', (q,))
-        return changes
+        return changes + _recalc(tx)
     return apply
 
 
@@ -1135,7 +1197,7 @@ def _apply_projects(items):
             tx.exec('INSERT OR REPLACE INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
                     (rp, cp, json.dumps(v, ensure_ascii=False)))
             changes.append({'row': rp, 'column': cols[cp], 'old': old.get((rp, cp)), 'new': v})
-        return changes
+        return changes + _recalc(tx) if changes else changes
     return apply
 
 
@@ -1871,7 +1933,8 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-modal-title{font-weight:700;font-size:1.05rem;color:var(--trk-text)}',
       '#panel-rating .rt-hist{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--trk-card-border);padding-top:10px}',
       '#panel-rating .rt-hist-title{font-weight:600;color:var(--trk-text)}',
-      '#panel-rating .rt-hist-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto}',
+      '#panel-rating .rt-hist-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow:auto;margin-top:6px}',
+      '#panel-rating summary.rt-hist-title{cursor:pointer;font-size:13px}',
       '#panel-rating .rt-hist-row{display:flex;align-items:center;gap:10px;padding:6px 8px;border:1px solid var(--trk-card-border);border-radius:10px}',
       '#panel-rating .rt-hist-row.active{border-color:var(--ui-forest, #2563eb)}',
       '#panel-rating .rt-hist-main{flex:1;min-width:0}',
@@ -1879,11 +1942,15 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-hist-badge{font-size:12px;font-weight:600;color:var(--ui-forest, #2563eb);white-space:nowrap}',
       '#panel-rating .rt-hist-act{font-size:12px;padding:4px 10px;white-space:nowrap}',
       '#panel-rating .rt-modal-x{background:none;border:0;font-size:24px;line-height:1;color:var(--trk-meta);cursor:pointer;padding:0 4px}',
-      '#panel-rating .rt-drop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:30px 16px;border:2px dashed var(--trk-input-border);border-radius:12px;cursor:pointer;text-align:center;color:var(--trk-text);transition:border-color .15s,background .15s}',
+      '#panel-rating .rt-modal-box{max-height:calc(100vh - 32px);overflow:auto}',
+      '#panel-rating .rt-up-box{width:min(440px,100%);gap:10px}',
+      '#panel-rating .rt-drop[hidden]{display:none}',
+      '#panel-rating .rt-up-file{font-weight:600;color:var(--trk-text);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '#panel-rating .rt-drop{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;padding:14px 12px;border:2px dashed var(--trk-input-border);border-radius:12px;cursor:pointer;text-align:center;color:var(--trk-text);transition:border-color .15s,background .15s}',
       '#panel-rating .rt-drop:focus-visible{outline:2px solid var(--ui-accent, #2e9e4f);outline-offset:2px}',
       '#panel-rating .rt-drop.over{border-color:var(--ui-accent, #2e9e4f);background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
       '#panel-rating .rt-drop.busy{opacity:.6;pointer-events:none}',
-      '#panel-rating .rt-drop-icon{font-size:34px;line-height:1}',
+      '#panel-rating .rt-drop-icon{font-size:22px;line-height:1}',
       '#panel-rating .rt-drop-text{font-weight:600}',
       '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
       '#panel-rating .rt-upload-status.err{color:var(--ui-err, #e74c3c)}',
@@ -1940,11 +2007,12 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .re-qdel{border:0;background:none;color:var(--trk-meta);cursor:pointer;font-size:16px;line-height:1;padding:0 2px}',
       '#panel-rating .re-qdel:hover{color:var(--ui-err, #e74c3c)}',
       '#panel-rating .re-qlab{display:block;width:112px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-      '#panel-rating .re-coef{color:var(--trk-meta);font-size:12px;text-align:right}',
-      '#panel-rating .rt-parts{display:flex;flex-direction:column;gap:6px;margin:4px 0}',
-      '#panel-rating .rt-part{display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid var(--trk-card-border);border-radius:10px;color:var(--trk-text);font-size:13px;cursor:pointer}',
+      '#panel-rating .re-score{text-align:right;font-variant-numeric:tabular-nums}',
+      '#panel-rating .re-score.re-file{color:var(--trk-meta)}',
+      '#panel-rating .rt-parts{display:flex;flex-direction:column;gap:4px;margin:2px 0}',
+      '#panel-rating .rt-part{display:flex;gap:8px;align-items:center;padding:5px 8px;border:1px solid var(--trk-card-border);border-radius:10px;color:var(--trk-text);font-size:13px;cursor:pointer}',
       '#panel-rating .rt-part.off{opacity:.6;cursor:default}',
-      '#panel-rating .rt-part input{margin-top:2px}',
+      '#panel-rating .rt-part input{margin:0}',
       '#panel-rating .rt-part .rt-meta{display:block}',
       '#panel-rating .rt-parts-foot{display:flex;justify-content:flex-end;gap:8px}',
       /* режим редактирования таблицы проектов */
@@ -3171,9 +3239,10 @@ function openEdit(kind){
     var first = ov.querySelector('.re-inp');
     if (first) first.focus();
 }
-/* ---- окно правки рейтинга (admin): кварталы, численность ТБ по кварталам, итоговые баллы ----
+/* ---- окно правки рейтинга (admin): кварталы и численность ТБ по кварталам ----
    Итог = сумма баллов ТБ за квартал в «Таблице текущих проектов» × 1/EXP(численность / максимум численности
-   за квартал). «Пересчитать по формуле» заполняет итоги, вручную их можно поправить. Баллы — 3 знака. */
+   за квартал). Итог вручную не правится: в окне он показан только для просмотра и пересчитывается при вводе
+   численности, сохранённый итог считает сервер. Квартал без проектов показывает значение из файла. Баллы — 3 знака. */
 var SEASONS = ['зима', 'весна', 'лето', 'осень'];
 function normQ(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase().replace(/ё/g, 'е'); }
 function num3(v){ return isNum(v) ? fmt(v).replace(/[\s\u00a0\u202f]/g, '') : ''; }
@@ -3184,13 +3253,23 @@ function nextQuarter(name){
     var y = +m[2] + (k === 3 ? 1 : 0), s = SEASONS[(k + 1) % 4];
     return s.charAt(0).toUpperCase() + s.slice(1) + ' ' + y;
 }
-function rtEdCoef(ci){  // пересчитать строку коэффициентов квартала ci в окне правки
+function rtEdScore(c, b, co){  // итог квартала для просмотра: по формуле, если есть проекты, иначе — сохранённый
+    var pq = ((st.data && st.data.points) || {})[normQ(c.name)];
+    if (!pq) return { v: c.stored[b], calc: false };
+    var sum = pq.banks && isNum(pq.banks[b]) ? pq.banks[b] : 0;
+    return { v: isNum(co[b]) ? sum * co[b] : null, calc: true, sum: sum, co: co[b] };
+}
+function rtEdScores(ci){  // обновить строку итогов квартала ci в окне правки
     var ed = st.ed, c = ed && ed.cols[ci];
     if (!c) return;
     var co = coefOf(rtStaffNums(c), ed.banks);
-    Array.prototype.forEach.call(document.querySelectorAll('#reCoef td.re-coef[data-ci="' + ci + '"]'), function(td){
-        var v = co[td.getAttribute('data-bank')];
-        td.textContent = isNum(v) ? v.toFixed(9).replace('.', ',') : '—';
+    Array.prototype.forEach.call(document.querySelectorAll('#reScores td.re-score[data-ci="' + ci + '"]'), function(td){
+        var r = rtEdScore(c, td.getAttribute('data-bank'), co);
+        td.textContent = isNum(r.v) ? num3(r.v) : '—';
+        td.classList.toggle('re-file', !r.calc);
+        td.title = r.calc ? 'Сумма баллов: ' + String(+r.sum.toFixed(6)).replace('.', ',') +
+                            (isNum(r.co) ? ' × коэффициент ' + r.co.toFixed(9).replace('.', ',') : ' (не указана численность)')
+                          : 'В таблице текущих проектов нет проектов за этот квартал — значение из загруженного файла';
     });
 }
 function coefOf(staff, banks){  // {банк: численность} -> {банк: 1/EXP(n / MAX)}
@@ -3203,18 +3282,17 @@ function coefOf(staff, banks){  // {банк: численность} -> {бан
 function rtEdModel(){
     var d = st.data, banks = (d.banks || []).slice(), rows = d.rows || [];
     var cols = (d.no_data ? [] : (d.quarters || [])).map(function(q, qi){
-        var c = { name: q, orig: q, scores: dict(), exact: dict(), staff: dict() };
+        var c = { name: q, orig: q, stored: dict(), staff: dict() };
         banks.forEach(function(b){
             var r = rows.filter(function(x){ return x.bank === b; })[0], v = r ? r.values[qi] : null;
-            c.scores[b] = num3(v); c.exact[b] = isNum(v) ? v : null;
-            var sv = ((d.staff || {})[q] || {})[b];
-            c.staff[b] = staffStr(sv);
+            c.stored[b] = isNum(v) ? v : null;
+            c.staff[b] = staffStr(((d.staff || {})[q] || {})[b]);
         });
         return c;
     });
     return { banks: banks, cols: cols, snap: '' };
 }
-function rtEdSnap(ed){ return JSON.stringify(ed.cols.map(function(c){ return [c.name, c.scores, c.staff]; })); }
+function rtEdSnap(ed){ return JSON.stringify(ed.cols.map(function(c){ return [c.name, c.staff]; })); }
 function openRatingEdit(){
     var p = panel();
     if (!p || editModal() || !canEditRating()) return;
@@ -3229,11 +3307,9 @@ function openRatingEdit(){
     ov.innerHTML = '<div class="rt-modal-box re-box" role="dialog" aria-modal="true" aria-labelledby="ratingEditTitle">' +
         '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingEditTitle">Изменить данные: рейтинг ТБ</div>' +
         '<button type="button" class="rt-modal-x" id="ratingEditClose" aria-label="Закрыть">×</button></div>' +
-        '<div class="rt-admin-hint">Рейтинг ТБ за квартал = сумма баллов ТБ за квартал в таблице текущих проектов × штатный коэффициент ' +
-        '1/EXP(численность ТБ / наибольшая численность среди ТБ за квартал). «Пересчитать по формуле» заполняет итоговый рейтинг; ' +
-        'итог можно поправить вручную. Новый квартал получает численность последнего квартала.</div>' +
+        '<div class="rt-admin-hint">Рейтинг ТБ считается автоматически из баллов в таблице текущих проектов и численности ТБ. ' +
+        'Здесь можно добавить или удалить квартал и изменить численность. Новый квартал получает численность последнего квартала.</div>' +
         '<div class="re-bar"><button type="button" class="btn" id="reAddQ">+ Добавить квартал</button>' +
-        '<button type="button" class="btn" id="reCalc" title="Заполнить итоговый рейтинг по формуле для всех кварталов">Пересчитать по формуле</button>' +
         '<span class="re-sp"></span></div>' +
         '<div class="re-scroll" id="reScroll"></div>' +
         '<div class="rt-upload-status" id="ratingEditStatus" aria-live="polite"></div>' +
@@ -3248,40 +3324,27 @@ function rtEdRender(){
     var ed = st.ed, box = byId('reScroll');
     if (!ed || !box) return;
     if (!ed.cols.length) { box.innerHTML = '<div class="rt-empty">Кварталов пока нет. Нажмите «+ Добавить квартал».</div>'; return; }
-    var pts = (st.data && st.data.points) || {};
     var qhead = '<tr><th class="re-bank">Банк</th>' + ed.cols.map(function(c, ci){
         return '<th><div class="re-qh"><input type="text" class="re-qname' + (c.name !== c.orig ? ' changed' : '') + '" data-ci="' + ci + '" value="' + esc(c.name) +
             '" maxlength="40" aria-label="Название квартала"><button type="button" class="re-qdel" data-ci="' + ci + '" title="Удалить квартал" aria-label="Удалить квартал ' + esc(c.name) + '">×</button></div></th>';
     }).join('') + '</tr>';
     var lhead = '<tr><th class="re-bank">Банк</th>' + ed.cols.map(function(c){ return '<th><span class="re-qlab" title="' + esc(c.name) + '">' + esc(c.name) + '</span></th>'; }).join('') + '</tr>';
-    var scoreRows = ed.banks.map(function(b){
-        return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
-            var pq = pts[normQ(c.name)], sum = pq && pq.banks ? pq.banks[b] : null;
-            var co = coefOf(rtStaffNums(c), ed.banks)[b];
-            var tip = 'Сумма баллов: ' + (isNum(sum) ? String(+sum.toFixed(6)).replace('.', ',') : 'нет проектов') +
-                      (isNum(co) ? ' × коэффициент ' + co.toFixed(9).replace('.', ',') : '');
-            return '<td><input type="text" inputmode="decimal" class="re-inp' + (c.scores[b] !== c.origScore(b) ? ' changed' : '') + '" data-ci="' + ci + '" data-bank="' + esc(b) +
-                '" data-f="score" value="' + esc(c.scores[b]) + '" title="' + esc(tip) + '" aria-label="' + esc(b + ', ' + c.name + ', рейтинг') + '"></td>';
-        }).join('') + '</tr>';
-    }).join('');
     var staffRows = ed.banks.map(function(b){
         return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
             return '<td><input type="text" inputmode="decimal" class="re-inp' + (c.staff[b] !== c.origStaff(b) ? ' changed' : '') + '" data-ci="' + ci + '" data-bank="' + esc(b) +
                 '" data-f="staff" value="' + esc(c.staff[b]) + '" aria-label="' + esc(b + ', ' + c.name + ', численность') + '"></td>';
         }).join('') + '</tr>';
     }).join('');
-    var coefRows = ed.banks.map(function(b){
+    var scoreRows = ed.banks.map(function(b){
         return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
-            return '<td class="re-coef" data-ci="' + ci + '" data-bank="' + esc(b) + '"></td>';
+            return '<td class="re-score" data-ci="' + ci + '" data-bank="' + esc(b) + '"></td>';
         }).join('') + '</tr>';
     }).join('');
-    box.innerHTML = '<div class="re-sec">Итоговый рейтинг (баллы, 3 знака)</div>' +
-        '<table class="re-table" id="reScores"><thead>' + qhead + '</thead><tbody>' + scoreRows + '</tbody></table>' +
-        '<div class="re-sec">Численность сотрудников ТБ</div>' +
-        '<table class="re-table" id="reStaff"><thead>' + lhead + '</thead><tbody>' + staffRows + '</tbody></table>' +
-        '<div class="re-sec">Корректировка на численность (1/EXP(численность / максимум за квартал))</div>' +
-        '<table class="re-table" id="reCoef"><thead>' + lhead + '</thead><tbody>' + coefRows + '</tbody></table>';
-    ed.cols.forEach(function(c, ci){ rtEdCoef(ci); });
+    box.innerHTML = '<div class="re-sec">Численность сотрудников ТБ</div>' +
+        '<table class="re-table" id="reStaff"><thead>' + qhead + '</thead><tbody>' + staffRows + '</tbody></table>' +
+        '<div class="re-sec">Рейтинг ТБ (рассчитывается автоматически, 3 знака)</div>' +
+        '<table class="re-table" id="reScores"><thead>' + lhead + '</thead><tbody>' + scoreRows + '</tbody></table>';
+    ed.cols.forEach(function(c, ci){ rtEdScores(ci); });
     rtEdValidate(false);
 }
 function rtStaffNums(c){
@@ -3294,7 +3357,6 @@ function rtEdPrep(ed){  // исходные значения для подсве
     rtEdModel().cols.forEach(function(c){ orig[c.orig] = c; });
     ed.cols.forEach(function(c){
         var o = c.orig != null ? orig[c.orig] : null;
-        c.origScore = function(b){ return o ? o.scores[b] : ''; };
         c.origStaff = function(b){ return o ? o.staff[b] : null; };
     });
     void d;
@@ -3322,27 +3384,27 @@ function rtEdInput(inp){
     if (inp.classList.contains('re-qname')) {
         c.name = inp.value;
         inp.classList.toggle('changed', c.name !== c.orig);
-        Array.prototype.forEach.call(document.querySelectorAll('#reStaff thead th:nth-child(' + (+inp.getAttribute('data-ci') + 2) + ') .re-qlab, #reCoef thead th:nth-child(' + (+inp.getAttribute('data-ci') + 2) + ') .re-qlab'), function(lab){
+        Array.prototype.forEach.call(document.querySelectorAll('#reScores thead th:nth-child(' + (+inp.getAttribute('data-ci') + 2) + ') .re-qlab'), function(lab){
             lab.textContent = c.name; lab.title = c.name; });
+        rtEdScores(+inp.getAttribute('data-ci'));
     } else {
         var b = inp.getAttribute('data-bank');
-        if (inp.getAttribute('data-f') === 'score') { c.scores[b] = inp.value; c.exact[b] = null; inp.classList.toggle('changed', inp.value !== c.origScore(b)); }
-        else { c.staff[b] = inp.value; inp.classList.toggle('changed', inp.value !== c.origStaff(b)); rtEdCoef(+inp.getAttribute('data-ci')); }
+        c.staff[b] = inp.value; inp.classList.toggle('changed', inp.value !== c.origStaff(b)); rtEdScores(+inp.getAttribute('data-ci'));
     }
     rtEdValidate(false);
 }
 function rtEdAdd(){
     var ed = st.ed;
     if (!ed) return;
-    var src = ed.cols[0], d = st.data, c = { name: nextQuarter(src ? src.name : ''), orig: null, scores: dict(), exact: dict(), staff: dict() };
+    var src = ed.cols[0], d = st.data, c = { name: nextQuarter(src ? src.name : ''), orig: null, stored: dict(), staff: dict() };
     ed.banks.forEach(function(b){
-        c.scores[b] = ''; c.exact[b] = null;
+        c.stored[b] = null;
         c.staff[b] = src ? src.staff[b] : staffStr((d.default_staff || {})[b]);
     });
     ed.cols.unshift(c);
     rtEdPrep(ed);
     rtEdRender();
-    var q = document.querySelector('#reScores .re-qname');
+    var q = document.querySelector('#reStaff .re-qname');
     if (q) { q.focus(); q.select(); }
 }
 function rtEdDel(ci){
@@ -3352,27 +3414,6 @@ function rtEdDel(ci){
     ed.cols.splice(ci, 1);
     rtEdRender();
 }
-function rtEdCalc(){
-    var ed = st.ed, pts = (st.data && st.data.points) || {}, none = [], nostaff = [];
-    if (!ed || !ed.cols.length) return;
-    if (rtEdValidate(true)) { setEditStatus('❌ Сначала исправьте выделенные ячейки', true); return; }
-    ed.cols.forEach(function(c){
-        var pq = pts[normQ(c.name)], co = coefOf(rtStaffNums(c), ed.banks);
-        if (!pq) none.push(c.name);
-        ed.banks.forEach(function(b){
-            var sum = pq && pq.banks && isNum(pq.banks[b]) ? pq.banks[b] : 0;
-            if (!isNum(co[b])) { nostaff.push(c.name + ' ' + b); return; }
-            var v = sum * co[b];
-            c.exact[b] = v; c.scores[b] = num3(v);
-        });
-    });
-    rtEdRender();
-    var msg = '✅ Рейтинг пересчитан по формуле. Проверьте и нажмите «Сохранить».';
-    if (none.length) msg += ' Нет проектов в таблице за: ' + none.join(', ') + ' (рейтинг 0).';
-    if (nostaff.length) msg += ' Не указана численность: ' + nostaff.slice(0, 6).join(', ') + (nostaff.length > 6 ? '…' : '') + ' (ячейки не изменены).';
-    if (st.data && st.data.points_error) msg += ' ' + st.data.points_error + '.';
-    setEditStatus(msg, !!(none.length || nostaff.length || (st.data && st.data.points_error)));
-}
 function rtEdSave(){
     var ed = st.ed;
     if (!ed || st.editSaving) return;
@@ -3381,8 +3422,6 @@ function rtEdSave(){
     var body = {
         version: st.version, banks: ed.banks,
         quarters: ed.cols.map(function(c){ return c.name.replace(/\s+/g, ' ').trim(); }),
-        scores: ed.banks.map(function(b){ return ed.cols.map(function(c){
-            return isNum(c.exact[b]) && c.scores[b] === num3(c.exact[b]) ? c.exact[b] : parseNum(c.scores[b]); }); }),
         staff: ed.banks.map(function(b){ return ed.cols.map(function(c){ return parseNum(c.staff[b]); }); })
     };
     st.editSaving = true;
@@ -3546,7 +3585,6 @@ document.addEventListener('click', function(e){
     if (t.closest('#ratingExportGo')) { runExport(); return; }
     if (t.closest('#ratingExportClose') || t.closest('#ratingExportCancel') || t.id === 'ratingExportModal') { closeExport(); return; }
     if (t.closest('#reAddQ')) { rtEdAdd(); return; }
-    if (t.closest('#reCalc')) { rtEdCalc(); return; }
     var qd = t.closest('#reScroll .re-qdel');
     if (qd) { rtEdDel(+qd.getAttribute('data-ci')); return; }
     var eo = t.closest('#panel-rating .rt-edit-open');
@@ -3574,17 +3612,16 @@ function openUpload(){
     var ov = document.createElement('div');
     ov.id = 'ratingUploadModal';
     ov.className = 'rt-modal';
-    ov.innerHTML = '<div class="rt-modal-box" role="dialog" aria-modal="true" aria-labelledby="ratingUploadTitle">' +
-        '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingUploadTitle">Загрузка таблицы рейтинга</div>' +
+    ov.innerHTML = '<div class="rt-modal-box rt-up-box" role="dialog" aria-modal="true" aria-labelledby="ratingUploadTitle">' +
+        '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingUploadTitle">Загрузка из Excel</div>' +
         '<button type="button" class="rt-modal-x" id="ratingUploadClose" aria-label="Закрыть">×</button></div>' +
         '<label class="rt-drop" id="ratingDrop" tabindex="0">' +
         '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
-        '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
-        '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
-        '<div class="rt-admin-hint">Загрузка из Excel нужна только при необходимости: основная работа с данными идёт в трекере. После выбора файла отметьте, какие элементы заменить: рейтинг — лист «Рейтинг QlikSense», график проектов — «Вовлечённость и загрузка ТБ.ПР» (таблица с H15), таблица проектов — «Данные для расчета рейтинга» или «Данные для расчета QlikSense», численность — «Штат». Неотмеченные элементы и правки в них не меняются. Размер до 10 МБ.</div>' +
+        '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx или</span>' +
+        '<span class="btn btn-primary">Выберите файл</span></label>' +
         '<div id="ratingUploadParts"></div>' +
         '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div>' +
-        '<div class="rt-hist"><div class="rt-hist-title">История загрузок</div><div id="ratingHist" class="rt-hist-list"><div class="rt-meta">Загрузка…</div></div></div></div>';
+        '<details class="rt-hist"><summary class="rt-hist-title">История загрузок</summary><div id="ratingHist" class="rt-hist-list"><div class="rt-meta">Загрузка…</div></div></details></div>';
     p.appendChild(ov);
     var dz = byId('ratingDrop');
     if (dz) dz.focus();
@@ -3665,9 +3702,10 @@ function uploadFile(file){  // шаг 1: какие элементы есть в
             setUploadStatus('', false);
             var box = byId('ratingUploadParts');
             if (!box) return;
-            box.innerHTML = '<div class="rt-hist-title">Что загрузить из «' + esc(r.file) + '»</div><div class="rt-parts">' + r.parts.map(function(x){
-                return '<label class="rt-part' + (x.ok ? '' : ' off') + '"><input type="checkbox" class="rt-up-cb" value="' + x.key + '"' + (x.ok ? ' checked' : ' disabled') + '>' +
-                    '<span>' + esc(x.label) + '<span class="rt-meta">' + esc(x.ok ? 'лист «' + x.sheet + '» · ' + x.summary : x.error) + '</span></span></label>';
+            var dz1 = byId('ratingDrop'); if (dz1) dz1.hidden = true;
+            box.innerHTML = '<div class="rt-up-file" title="' + esc(r.file) + '">📄 ' + esc(r.file) + '</div><div class="rt-parts">' + r.parts.map(function(x){
+                return '<label class="rt-part' + (x.ok ? '' : ' off') + '"' + (x.ok ? '' : ' title="' + esc(x.error) + '"') + '><input type="checkbox" class="rt-up-cb" value="' + x.key + '"' + (x.ok ? ' checked' : ' disabled') + '>' +
+                    '<span>' + esc(x.label) + '</span></label>';
             }).join('') + '</div><div class="rt-parts-foot"><button type="button" class="btn" id="ratingUploadReset">Другой файл</button>' +
                 '<button type="button" class="btn btn-primary" id="ratingUploadGo">Загрузить выбранное</button></div>';
             var go = byId('ratingUploadGo'); if (go) go.focus();
@@ -3685,7 +3723,7 @@ function uploadReset(){
     st.upFile = null;
     var box = byId('ratingUploadParts'); if (box) box.innerHTML = '';
     setUploadStatus('', false);
-    var dz = byId('ratingDrop'); if (dz) dz.focus();
+    var dz = byId('ratingDrop'); if (dz) { dz.hidden = false; dz.focus(); }
 }
 function uploadGo(){  // шаг 2: заменить отмеченные элементы
     var file = st.upFile, box = byId('ratingUploadParts');
