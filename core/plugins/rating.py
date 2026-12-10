@@ -34,8 +34,12 @@ v1.9: рейтинг считается в трекере. Итог кварта
 v1.10: рейтинг вручную не правится. Итоги кварталов, за которые есть проекты в «Таблице текущих проектов»,
 пересчитываются сервером в той же транзакции при любом изменении таблицы проектов, численности или
 загрузке файла (_recalc). Кварталы без проектов сохраняют значения из файла (новый квартал — пусто).
+v1.11: в режиме редактирования «Таблицы текущих проектов» можно добавлять строки («+ Строка»).
+Новые строки сохраняются вместе с правками ячеек одним запросом; рейтинг пересчитывается по формуле.
+Квартал вида «Зима 2027», которого ещё нет в рейтинге, добавляется в рейтинг сам (численность — с
+соседнего квартала); квартал другого вида в рейтинг не попадает, сервер возвращает предупреждение.
 """
-__version__ = '1.10'
+__version__ = '1.11'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
 import copy
@@ -433,6 +437,61 @@ def _recalc(tx):
                 tx.exec('UPDATE rating_scores SET value=? WHERE bank=? AND quarter_pos=?', (v, b, qi))
                 changes.append({'bank': b, 'quarter': q, 'field': 'рейтинг (по формуле)', 'old': ov, 'new': v})
     return changes
+
+
+_RE_SEASON = re.compile(r'^(зима|весна|лето|осень)\s+(\d{4})$', re.I)
+_SEASON_IDX = {'зима': 0, 'весна': 1, 'лето': 2, 'осень': 3}
+
+
+def _season_key(name):
+    """«Лето 2025» -> 2025*4+2; не квартал такого вида -> None."""
+    m = _RE_SEASON.match(re.sub(r'\s+', ' ', str(name or '')).strip())
+    return int(m.group(2)) * 4 + _SEASON_IDX[m.group(1).lower()] if m else None
+
+
+def _sync_quarters(tx):
+    """Кварталы из «Таблицы текущих проектов», которых нет в рейтинге (внутри транзакции).
+    Квартал вида «Сезон ГГГГ» добавляется в рейтинг на своё место по времени (после последнего более
+    раннего квартала), баллы пустые — их считает _recalc, численность — _fill_staff (соседний квартал).
+    Возвращает (изменения для журнала, названия кварталов другого вида — в рейтинг не попали)."""
+    banks = _bank_list(tx)
+    if not banks:
+        return [], []
+    quarters = [r[0] for r in tx.exec('SELECT name FROM rating_quarters ORDER BY pos').fetchall()]
+    have = {_norm(q) for q in quarters}
+    cols, rows = _tx_projects(tx)
+    points, _err = _points(cols, rows, banks)
+    new, odd = [], []
+    for k, e in points.items():
+        if k in have:
+            continue
+        (new if _season_key(e['name']) is not None else odd).append(e['name'])
+    if not new:
+        return [], sorted(odd)
+    old_vals = {}
+    for rp, b, qp, v in tx.exec('SELECT row_pos, bank, quarter_pos, value FROM rating_scores').fetchall():
+        old_vals[(rp, qp)] = (b, v)
+    rows_b = [r[0] for r in tx.exec('SELECT row_pos FROM rating_scores GROUP BY row_pos ORDER BY row_pos').fetchall()]
+    bank_of = {rp: b for (rp, _), (b, _v) in old_vals.items()}
+    order = [(q, qi) for qi, q in enumerate(quarters)]  # (название, прежняя позиция или None)
+    for name in sorted(new, key=_season_key):
+        key = _season_key(name)
+        at = 0
+        for i, (q, _) in enumerate(order):
+            qk = _season_key(q)
+            if qk is not None and qk < key:
+                at = i + 1
+        order.insert(at, (name, None))
+    tx.exec('DELETE FROM rating_quarters')
+    tx.exec('DELETE FROM rating_scores')
+    for ni, (q, oi) in enumerate(order):
+        tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (ni, q))
+        for rp in rows_b:
+            v = old_vals.get((rp, oi), (None, None))[1] if oi is not None else None
+            tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
+                    (rp, bank_of[rp], ni, v))
+    _fill_staff(tx)
+    return [{'quarter': q, 'change': 'квартал добавлен из таблицы проектов'} for q in new], sorted(odd)
 
 
 def _rows_to_data(rows):
@@ -1179,7 +1238,14 @@ def _apply_load(items):
     return apply
 
 
-def _apply_projects(items):
+MAX_NEW_ROWS = 500
+
+
+def _apply_projects(items, new_rows=(), warnings=None):
+    """Правки ячеек (items: {row, col, value}) и новые строки (new_rows: [{номер столбца: значение}])
+    «Таблицы текущих проектов». Новая строка встаёт в конец таблицы; полностью пустая — пропускается.
+    После изменений: новые кварталы — в рейтинг (_sync_quarters), рейтинг — по формуле (_recalc).
+    warnings (список) получает названия кварталов, которые в рейтинг не попали."""
     def apply(tx):
         cols = {r[0]: r[1] for r in tx.exec('SELECT pos, name FROM rating_project_columns').fetchall()}
         old = {(r[0], r[1]): json.loads(r[2]) for r in
@@ -1197,7 +1263,34 @@ def _apply_projects(items):
             tx.exec('INSERT OR REPLACE INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
                     (rp, cp, json.dumps(v, ensure_ascii=False)))
             changes.append({'row': rp, 'column': cols[cp], 'old': old.get((rp, cp)), 'new': v})
-        return changes + _recalc(tx) if changes else changes
+        if new_rows and not cols:
+            raise ValueError('В таблице текущих проектов нет столбцов — загрузите лист проектов')
+        nxt = max(rows) + 1 if rows else 0
+        added = 0
+        for nr in new_rows:
+            vals = {}
+            for k, raw in nr.items():
+                cp = _int(k, 'номер столбца')
+                if cp not in cols:
+                    raise ValueError('Столбец не найден — обновите данные')
+                vals[cp] = _edit_cell(raw)
+            if not any(v is not None for v in vals.values()):
+                continue
+            for cp in sorted(cols):
+                tx.exec('INSERT INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
+                        (nxt, cp, json.dumps(vals.get(cp), ensure_ascii=False)))
+            changes.append({'row': nxt, 'change': 'строка добавлена',
+                            'values': {cols[cp]: v for cp, v in sorted(vals.items()) if v is not None}})
+            nxt += 1
+            added += 1
+        if added:
+            tx.exec('UPDATE rating_state SET projects_total=COALESCE(projects_total, 0)+? WHERE id=1', (added,))
+        if not changes:
+            return changes
+        qch, odd = _sync_quarters(tx)
+        if warnings is not None:
+            warnings.extend(odd)
+        return changes + qch + _recalc(tx)
     return apply
 
 
@@ -1780,7 +1873,40 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/edit/projects', methods=['POST'])
     def _rating_edit_projects():
-        return _edit_route('cells', _apply_projects, 'projects', 'Менять таблицу проектов может только администратор')
+        """Правки ячеек (cells) и/или новые строки (new_rows) таблицы проектов одним запросом."""
+        u, err = _admin('Менять таблицу проектов может только администратор')
+        if err:
+            return err
+        body = request.get_json(silent=True) or {}
+        warn = []
+        try:
+            items, new_rows = body.get('cells') or [], body.get('new_rows') or []
+            if not isinstance(items, list) or not isinstance(new_rows, list):
+                raise ValueError('Некорректный формат изменений')
+            if not items and not new_rows:
+                raise ValueError('Нет изменений для сохранения')
+            if items:
+                items = _edit_items(body, 'cells')
+            if len(new_rows) > MAX_NEW_ROWS:
+                raise ValueError('Слишком много новых строк за раз')
+            if not all(isinstance(x, dict) for x in new_rows):
+                raise ValueError('Некорректный формат новых строк')
+            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn))
+        except EditConflict:
+            return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        except Exception as e:
+            print('[rating] edit projects: %s: %s' % (type(e).__name__, e))
+            return jsonify({'success': False, 'error': 'Не удалось сохранить изменения в базу'}), 500
+        if changes:
+            _audit(u, 'edit', 'projects', {'changes': len(changes), 'version': version, 'items': changes[:200]},
+                   entity='rating_data')
+        return jsonify({'success': True, 'version': str(version),
+                        'changes': sum(1 for c in changes if 'column' in c),
+                        'added': sum(1 for c in changes if c.get('change') == 'строка добавлена'),
+                        'quarters_added': [c['quarter'] for c in changes if c.get('change') == 'квартал добавлен из таблицы проектов'],
+                        'quarters_skipped': warn})
 
     def _export_templates():
         """Исходные файлы из архива загрузок, новые первыми: шаблоны оформления для выгрузки."""
@@ -2020,7 +2146,11 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rp-edit-acts[hidden]{display:none}',
       '#panel-rating .rp-inp{display:block;width:100%;min-width:70px;box-sizing:border-box;padding:3px 5px;border:1px solid var(--trk-input-border);border-radius:5px;background:var(--trk-input-bg);color:var(--trk-text);font:inherit;resize:vertical}',
       '#panel-rating .rp-inp:focus{outline:2px solid var(--ui-accent, #2e9e4f);outline-offset:0}',
-      '#panel-rating td.rp-changed .rp-inp{border-color:var(--ui-accent, #2e9e4f);background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}'
+      '#panel-rating td.rp-changed .rp-inp{border-color:var(--ui-accent, #2e9e4f);background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
+      '#panel-rating tr.rp-new td{background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
+      '#panel-rating tr.rp-new td:first-child{position:relative;padding-left:26px}',
+      '#panel-rating .rp-rowdel{position:absolute;left:4px;top:6px;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--trk-meta);cursor:pointer;font-size:13px;line-height:18px}',
+      '#panel-rating .rp-rowdel:hover{background:var(--trk-card-border);color:var(--trk-text)}'
     ].join('\n');
     document.head.appendChild(s);
 })();
@@ -2114,7 +2244,7 @@ var CUT_LONG = 90;                             // прочие столбцы с
 var ZOOM = { min: 0, max: 100 };               // масштаб, %: 100 — обычный шрифт 13 px, 0 — половина (6,5 px)
 function zoomScale(z){ return 0.5 + z / 200; }
 function dict(){ return Object.create(null); }
-var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], editing: false, edits: dict(), saving: false,
+var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], editing: false, edits: dict(), added: [], saving: false,
     sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, collapsed: false, menu: null, drag: null };
 
 function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
@@ -2236,7 +2366,7 @@ function cellText(r, j){ return r.text[j]; }
 function cellInner(r, j){
     if (proj.editing) {
         var key = r.i + ':' + j, val = key in proj.edits ? proj.edits[key] : r.text[j];
-        var attrs = ' class="rp-inp" data-i="' + r.i + '" data-j="' + j + '" aria-label="' + esc(proj.cols[j]) + '"';
+        var attrs = ' class="rp-inp" data-i="' + r.i + '" data-j="' + j + '" aria-label="' + esc(proj.cols[j]) + '"' + qList(j);
         return proj.width[j] >= 2 || /\n/.test(val)
             ? '<textarea' + attrs + ' rows="' + Math.min(4, Math.max(1, Math.ceil(val.length / 40))) + '">' + esc(val) + '</textarea>'
             : '<input type="text"' + attrs + ' value="' + esc(val) + '">';
@@ -2256,6 +2386,26 @@ function cellInner(r, j){
     prev = prev.replace(/[\s,.;:\u2013\u2014-]+$/, '');
     return '<div class="rp-cut"><span class="rp-prev">' + esc(prev) + '</span>' +
         '<button type="button" class="rp-more" aria-expanded="false" aria-label="Показать текст полностью" title="Показать полностью">…</button></div>';
+}
+function qList(j){ return norm(proj.cols[j]) === 'квартал' ? ' list="rpQList"' : ''; }
+function quarterOptions(){  // подсказки для столбца «Квартал»: кварталы рейтинга и таблицы
+    var seen = dict(), out = [], qi = proj.cols.map(norm).indexOf('квартал');
+    ((st.data && st.data.quarters) || []).concat(qi < 0 ? [] : proj.rows.map(function(r){ return r.text[qi]; }))
+        .forEach(function(q){ q = String(q || '').trim(); if (q && !seen[norm(q)]) { seen[norm(q)] = true; out.push(q); } });
+    return out;
+}
+function newRowsHtml(vis){  // новые строки (режим редактирования) — над таблицей, вне фильтров и сортировки
+    if (!proj.editing || !proj.added.length) return '';
+    return proj.added.map(function(a, n){
+        return '<tr class="rp-new" data-n="' + n + '">' + vis.map(function(j, k){
+            var val = a[j] == null ? '' : a[j];
+            var attrs = ' class="rp-inp" data-n="' + n + '" data-j="' + j + '" aria-label="Новая строка: ' + esc(proj.cols[j]) + '"' + qList(j);
+            var del = k ? '' : '<button type="button" class="rp-rowdel" data-n="' + n + '" title="Убрать новую строку" aria-label="Убрать новую строку">✕</button>';
+            return '<td data-c="' + j + '" class="' + colCls(j) + '">' + del + (proj.width[j] >= 2
+                ? '<textarea' + attrs + ' rows="1">' + esc(val) + '</textarea>'
+                : '<input type="text"' + attrs + ' value="' + esc(val) + '">') + '</td>';
+        }).join('') + '</tr>';
+    }).join('');
 }
 function projBody(list, vis){
     return list.map(function(r){
@@ -2288,7 +2438,8 @@ function renderProjTools(){
     var t = byId('ratingProjectsTools');
     if (!t || byId('rpColsBtn')) return;
     t.innerHTML = '<button type="button" class="rt-ibtn" id="rpEditBtn" hidden aria-pressed="false" title="Редактировать таблицу" aria-label="Редактировать таблицу текущих проектов">' + ICON_EDIT + '</button>' +
-        '<span class="rp-edit-acts" id="rpEditActs" hidden><button type="button" class="rt-tbtn rt-primary" id="rpEditSave">Сохранить</button>' +
+        '<span class="rp-edit-acts" id="rpEditActs" hidden><button type="button" class="rt-tbtn" id="rpAddRow" title="Добавить строку в таблицу">+ Строка</button>' +
+        '<button type="button" class="rt-tbtn rt-primary" id="rpEditSave">Сохранить</button>' +
         '<button type="button" class="rt-tbtn" id="rpEditCancel">Отмена</button></span>' +
         '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
@@ -2338,7 +2489,7 @@ function renderProjects(){
     else if (p.error) msg = '<div class="rt-empty rt-error">' + esc(p.error) + '</div>';
     if (msg) { closePop(false); hideTip(); box.innerHTML = msg; return; }
     if (p !== proj.src) { proj.src = p; closePop(false); prepProjects(p); }
-    if (!proj.cols.length || !proj.rows.length) {
+    if (!proj.cols.length || (!proj.rows.length && !proj.editing)) {
         box.innerHTML = '<div class="rt-empty">На листе «Данные для расчета QlikSense» нет строк с данными</div>';
         updateColsBadge();
         return;
@@ -2353,8 +2504,13 @@ function refreshProjects(){
     hideTip();
     var top = sc.scrollTop, left = sc.scrollLeft, vis = visCols(), list = viewRows();
     t.tHead.innerHTML = projHead(vis);
-    t.tBodies[0].innerHTML = list.length ? projBody(list, vis) :
-        '<tr><td class="rp-none" colspan="' + vis.length + '">Нет строк, подходящих под выбранные фильтры</td></tr>';
+    t.tBodies[0].innerHTML = newRowsHtml(vis) + (list.length ? projBody(list, vis) :
+        '<tr><td class="rp-none" colspan="' + vis.length + '">' + (proj.rows.length ? 'Нет строк, подходящих под выбранные фильтры' : 'Строк пока нет') + '</td></tr>');
+    var dl = byId('rpQList');
+    if (proj.editing) {
+        if (!dl) { dl = document.createElement('datalist'); dl.id = 'rpQList'; sc.parentNode.appendChild(dl); }
+        dl.innerHTML = quarterOptions().map(function(q){ return '<option value="' + esc(q) + '">'; }).join('');
+    }
     var m = byId('ratingProjectsMeta'); if (m) m.innerHTML = projMetaHtml(list.length);
     sc.scrollTop = top; sc.scrollLeft = left;
     updateColsBadge();
@@ -3513,21 +3669,48 @@ function saveEdit(){
 }
 
 /* ---- режим редактирования «Таблицы текущих проектов» (admin) ---- */
-function projDirty(){ return proj.editing && Object.keys(proj.edits).length > 0; }
+function filledNew(){  // новые строки, где заполнено хоть что-то, кроме подставленного «№»
+    var oj = proj.idx['№'];
+    return proj.added.filter(function(a){
+        return Object.keys(a).some(function(j){ return +j !== oj && String(a[j] == null ? '' : a[j]).trim() !== ''; });
+    });
+}
+function projDirty(){ return proj.editing && (Object.keys(proj.edits).length > 0 || filledNew().length > 0); }
 function syncProjEditTools(){
     var b = byId('rpEditBtn'), acts = byId('rpEditActs');
     if (!b) return;
-    var p = st.data && st.data.projects, ok = canEdit() && !!(p && !p.error && (p.rows || []).length);
+    var p = st.data && st.data.projects, ok = canEdit() && !!(p && !p.error && (p.columns || []).length);
     b.hidden = !ok;
     b.classList.toggle('on', proj.editing);
     b.setAttribute('aria-pressed', proj.editing ? 'true' : 'false');
     b.title = proj.editing ? 'Выйти из режима редактирования' : 'Редактировать таблицу';
     if (acts) acts.hidden = !proj.editing;
-    var sv = byId('rpEditSave'), n = Object.keys(proj.edits).length;
+    var sv = byId('rpEditSave'), n = Object.keys(proj.edits).length + filledNew().length;
     if (sv) { sv.textContent = n ? 'Сохранить (' + n + ')' : 'Сохранить'; sv.disabled = proj.saving; }
     var card = b.closest('.rp-card'); if (card) card.classList.toggle('rp-editing', proj.editing);
 }
-function stopProjEdit(){ proj.editing = false; proj.edits = dict(); proj.saving = false; syncProjEditTools(); }
+function stopProjEdit(){ proj.editing = false; proj.edits = dict(); proj.added = []; proj.saving = false; syncProjEditTools(); }
+function addProjRow(){
+    if (!proj.editing || proj.saving) return;
+    var a = dict(), oj = proj.idx['№'];
+    if (oj != null) {  // «№» — следующий за наибольшим в таблице и среди новых строк
+        var mx = 0;
+        proj.rows.forEach(function(r){ var v = r.cells[oj]; if (typeof v === 'number' && v > mx) mx = v; });
+        proj.added.forEach(function(x){ var v = +x[oj]; if (isFinite(v) && v > mx) mx = v; });
+        a[oj] = String(Math.floor(mx) + 1);
+    }
+    proj.added.unshift(a);
+    refreshProjects(); syncProjEditTools();
+    var sc = byId('ratingProjectsScroll'); if (sc) sc.scrollTop = 0;
+    var first = document.querySelector('#ratingProjects tr.rp-new[data-n="0"] .rp-inp:not([data-j="' + oj + '"])') ||
+        document.querySelector('#ratingProjects tr.rp-new[data-n="0"] .rp-inp');
+    if (first) first.focus({ preventScroll: true });
+}
+function delProjRow(n){
+    if (!proj.added[n]) return;
+    proj.added.splice(n, 1);
+    refreshProjects(); syncProjEditTools();
+}
 function toggleProjEdit(){
     if (proj.saving) return;
     if (proj.editing) {
@@ -3536,12 +3719,17 @@ function toggleProjEdit(){
     } else {
         if (!canEdit()) return;
         if (proj.collapsed) toggleCollapse();
-        proj.editing = true; proj.edits = dict(); proj.open = dict();
+        proj.editing = true; proj.edits = dict(); proj.added = []; proj.open = dict();
         syncProjEditTools();
     }
     hideTip(); refreshProjects();
 }
 function onProjInput(inp){
+    if (inp.hasAttribute('data-n')) {  // новая строка
+        var a = proj.added[+inp.getAttribute('data-n')];
+        if (a) { a[+inp.getAttribute('data-j')] = inp.value; syncProjEditTools(); }
+        return;
+    }
     var i = +inp.getAttribute('data-i'), j = +inp.getAttribute('data-j'), r = proj.rows[i];
     if (!r) return;
     var key = i + ':' + j;
@@ -3556,14 +3744,23 @@ function saveProjEdit(){
         var a = k.split(':'), i = +a[0];
         return { row: pos[i] != null ? pos[i] : i, col: +a[1], value: proj.edits[k] };
     });
-    if (!cells.length) { stopProjEdit(); refreshProjects(); return; }
+    var rows = filledNew().slice().reverse().map(function(a){  // в таблицу — в порядке добавления
+        var o = {};
+        Object.keys(a).forEach(function(j){ if (String(a[j] == null ? '' : a[j]).trim() !== '') o[j] = a[j]; });
+        return o;
+    });
+    if (!cells.length && !rows.length) { stopProjEdit(); refreshProjects(); return; }
     proj.saving = true; syncProjEditTools();
     window.trkApiJson('/api/plugins/rating/edit/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: st.version, cells: cells }), label: 'Сохранение таблицы' })
+        body: JSON.stringify({ version: st.version, cells: cells, new_rows: rows }), label: 'Сохранение таблицы' })
         .then(function(r){
             if (!r.success) throw new Error(r.error || 'Ошибка');
             stopProjEdit();
-            if (window.trkNotify) window.trkNotify('✅ Таблица сохранена, изменено ячеек: ' + r.changes, 'success');
+            var m = '✅ Таблица сохранена' + (r.changes ? ', изменено ячеек: ' + r.changes : '') + (r.added ? ', добавлено строк: ' + r.added : '') +
+                '. Рейтинг пересчитан.';
+            if ((r.quarters_added || []).length) m += ' В рейтинг добавлены кварталы: ' + r.quarters_added.join(', ') + '.';
+            if ((r.quarters_skipped || []).length) m += ' ⚠ Не попали в рейтинг (квартал не вида «Зима 2027»): ' + r.quarters_skipped.join(', ') + '.';
+            if (window.trkNotify) window.trkNotify(m, (r.quarters_skipped || []).length ? 'error' : 'success');
             load(true);
         })
         .catch(function(e){
@@ -3593,6 +3790,9 @@ document.addEventListener('click', function(e){
     if (t.closest('#ratingEditClose') || t.closest('#ratingEditCancel') || t.id === 'ratingEditModal') { closeEdit(true); return; }
     if (t.closest('#rpEditBtn') || t.closest('#rpEditCancel')) { toggleProjEdit(); return; }
     if (t.closest('#rpEditSave')) { saveProjEdit(); return; }
+    if (t.closest('#rpAddRow')) { addProjRow(); return; }
+    var rd = t.closest('#ratingProjects .rp-rowdel');
+    if (rd) { delProjRow(+rd.getAttribute('data-n')); return; }
 });
 document.addEventListener('keydown', function(e){
     if (exportModal() && e.key === 'Escape') { e.preventDefault(); closeExport(); return; }
