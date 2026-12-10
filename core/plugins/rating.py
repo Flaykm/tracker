@@ -23,11 +23,19 @@
 Администратор правит данные в интерфейсе: числа обоих графиков (окна с карандашом) и любые
 ячейки таблицы проектов (режим редактирования). Правка проверяет номер версии, на которой
 она основана (409, если данные уже изменились), и увеличивает его. Следующая загрузка XLSX
-заменяет все правки. Каждый элемент выгружается в XLSX: /export/scores|load|projects.
+заменяет правки загруженных элементов.
+v1.9: рейтинг считается в трекере. Итог квартала для ТБ = сумма баллов ТБ в «Таблице текущих
+проектов» за квартал × штатный коэффициент 1/EXP(численность ТБ / максимум численности по ТБ
+за квартал). Численность хранится по кварталам (rating_staff, лист «Штат»). В окне правки рейтинга
+можно добавить/удалить квартал, изменить численность и итоговые баллы, кнопка «Пересчитать по
+формуле» заполняет итоги по формуле. При загрузке XLSX администратор выбирает, какие элементы
+(листы) заменить. Выгрузка — одна кнопка: выбранные элементы одной книгой в раскладке исходного файла
+(/export?parts=scores,load,projects,staff).
 """
-__version__ = '1.8'
+__version__ = '1.9'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
+import copy
 import hashlib
 import io
 import json
@@ -49,6 +57,19 @@ LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
 LOAD_ANCHOR_REF = 'H15'           # левый верхний угол таблицы загрузки на LOAD_SHEET
 LOAD_ANCHOR = (14, 7)             # тот же адрес: (строка, столбец) от нуля
 PROJECTS_SHEET = 'Данные для расчета QlikSense'
+PROJECTS_SHEETS = ('Данные для расчета рейтинга', PROJECTS_SHEET)  # лист проектов: любое из имён
+STAFF_SHEET = 'Штат'
+STAFF_LABEL = 'Штатная численность ОАМ (по распоряжению)'
+COEF_LABEL = 'Корректировка на численность'
+STAFF_BY_Q_LABEL = 'Численность по кварталам'
+# численность ОАМ по распоряжению (лист «Штат» исходной книги): по умолчанию для кварталов без данных
+DEFAULT_STAFF = (('ББ', 4), ('ВВБ', 9), ('ДВБ', 5), ('МБ', 6), ('ПБ', 8), ('СЗБ', 7), ('СИБ', 8),
+                 ('СРБ', 8), ('УБ', 8), ('ЦЧБ', 6), ('ЮЗБ', 8))
+PARTS = ('scores', 'load', 'projects', 'staff')
+PART_LABELS = {'scores': 'Рейтинг ТБ', 'load': 'Количество текущих проектов ТБ',
+               'projects': 'Таблица текущих проектов', 'staff': 'Штатная численность'}
+MAX_QUARTERS = 200
+MAX_QUARTER_NAME = 40
 MAX_PROJECT_ROWS = 5000                # защита от огромного листа: лишние строки не отдаются
 MAX_PROJECT_COLS = 100
 SETTING_KEY = 'rating.xlsx_path'       # старая настройка пути: нужна только для первичного импорта в БД
@@ -194,7 +215,14 @@ def _rows_to_projects(rows):
     Столбцы из PROJECTS_SKIP_COLS («Номер», «Дата обновления») не отдаются; первым идёт
     ORDER_COL — исходный порядковый номер строки на листе (если такого столбца на листе нет)."""
     rows = [tuple(r or ()) for r in rows]
-    hdr_i = next((i for i, r in enumerate(rows) if any(_filled(v) for v in r)), None)
+    hdr_i = None
+    for i, r in enumerate(rows[:300]):  # таблица может начинаться не с первой строки (A19)
+        ns = {_norm(v) for v in r if _filled(v)}
+        if 'название проекта' in ns and 'квартал' in ns:
+            hdr_i = i
+            break
+    if hdr_i is None:
+        hdr_i = next((i for i, r in enumerate(rows) if any(_filled(v) for v in r)), None)
     if hdr_i is None:
         raise ValueError('Лист «' + PROJECTS_SHEET + '» пустой')
     header, body = rows[hdr_i], rows[hdr_i + 1:]
@@ -219,18 +247,144 @@ def _rows_to_projects(rows):
             'total': len(out), 'error': ''}
 
 
+def _rows_to_staff(rows):
+    """Лист «Штат» -> {'base': {банк: n}, 'by_quarter': {квартал: {банк: n}}}.
+    Первая строка с заполненными B… — банки; строка «Штатная численность ОАМ…» — численность для
+    всех кварталов. Необязательная таблица «Квартал | банки…» ниже (её пишет выгрузка трекера) —
+    численность по кварталам, до первой пустой строки."""
+    rows = [tuple(r or ()) for r in rows]
+
+    def banks_of(r):
+        out = []
+        for j in range(1, len(r)):
+            if not _filled(r[j]):
+                break
+            out.append((j, str(r[j]).strip()))
+        return out
+
+    def vals(r, cols):
+        return {b: (_num(r[j]) if j < len(r) else None) for j, b in cols}
+
+    hdr = next((r for r in rows if any(_filled(v) for v in r[1:])), None)
+    if hdr is None:
+        raise ValueError('Лист «' + STAFF_SHEET + '» пустой')
+    banks, base, by_q, qhdr = banks_of(hdr), None, {}, None
+    for r in rows:
+        a = _norm(r[0]) if r and _filled(r[0]) else ''
+        if qhdr is not None:
+            if not a:
+                qhdr = None
+            else:
+                by_q[str(r[0]).strip()] = vals(r, qhdr)
+            continue
+        if base is None and a.startswith('штатная численность') and banks:
+            base = vals(r, banks)
+        elif a == 'квартал':
+            qhdr = banks_of(r)
+    if base is None and not by_q:
+        raise ValueError('На листе «' + STAFF_SHEET + '» нет строки «' + STAFF_LABEL + '»')
+    for d in [base or {}] + list(by_q.values()):
+        for b, v in d.items():
+            if v is not None and (v < 0 or not math.isfinite(v)):
+                raise ValueError('Лист «' + STAFF_SHEET + '», ' + b + ': численность должна быть числом не меньше нуля')
+    return {'base': base or {}, 'by_quarter': by_q}
+
+
+def _sheet_any(sheet_rows, names):
+    for n in names:
+        try:
+            return n, sheet_rows(n)
+        except SheetMissing:
+            continue
+    raise SheetMissing('В файле нет листа «' + '» / «'.join(names) + '»')
+
+
 def _build(sheet_rows):
-    """sheet_rows(name) -> строки листа. Рейтинг обязателен, листы загрузки и проектов — нет."""
-    data = _rows_to_data(sheet_rows(SHEET_NAME))
-    try:
-        data['load'] = _rows_to_load(sheet_rows(LOAD_SHEET))
-    except ValueError as e:
-        data['load'] = {'rows': [], 'duplicates': [], 'error': str(e)}
-    try:
-        data['projects'] = _rows_to_projects(sheet_rows(PROJECTS_SHEET))
-    except ValueError as e:
-        data['projects'] = {'columns': [], 'rows': [], 'total': 0, 'error': str(e)}
-    return data
+    """sheet_rows(name) -> строки листа. Каждый элемент разбирается отдельно:
+    {элемент: {'data': …|None, 'sheet': имя листа, 'error': причина}}; ошибка одного листа не мешает другим."""
+    out = {}
+    for key, names, fn in (('scores', (SHEET_NAME,), _rows_to_data), ('load', (LOAD_SHEET,), _rows_to_load),
+                           ('projects', PROJECTS_SHEETS, _rows_to_projects), ('staff', (STAFF_SHEET,), _rows_to_staff)):
+        try:
+            name, rows = _sheet_any(sheet_rows, names)
+            out[key] = {'data': fn(rows), 'sheet': name, 'error': ''}
+        except ValueError as e:
+            out[key] = {'data': None, 'sheet': '', 'error': str(e)}
+    return out
+
+
+def _part_summary(key, d):
+    if key == 'scores':
+        return 'банков: %d, кварталов: %d' % (len(d['rows']), len(d['quarters']))
+    if key == 'load':
+        return 'строк ТБ: %d' % len(d['rows'])
+    if key == 'projects':
+        return 'проектов: %d, столбцов: %d' % (d['total'], len(d['columns']))
+    s = 'банков: %d' % len(d['base'])
+    return s + (', кварталов с отдельной численностью: %d' % len(d['by_quarter']) if d['by_quarter'] else '')
+
+
+def _select(parsed, selected=None):
+    """Разобранная книга -> данные для записи в БД.
+    selected — элементы, выбранные администратором при загрузке: заменяются только они, ошибка в
+    выбранном — ValueError. selected=None (первичный импорт, записи архива до v1.9) — прежнее правило:
+    лист рейтинга обязателен, берутся все разобранные листы, у отсутствующих листов загрузки и
+    проектов сохраняется причина."""
+    out = {}
+    if selected is None:
+        if parsed['scores']['data'] is None:
+            raise ValueError(parsed['scores']['error'])
+        for k in PARTS:
+            if parsed[k]['data'] is not None:
+                out[k] = parsed[k]['data']
+        out.setdefault('load', {'rows': [], 'duplicates': [], 'error': parsed['load']['error']})
+        out.setdefault('projects', {'columns': [], 'rows': [], 'total': 0, 'error': parsed['projects']['error']})
+    else:
+        sel = [k for k in PARTS if k in selected]
+        if not sel:
+            raise ValueError('Выберите хотя бы один элемент для загрузки')
+        for k in sel:
+            if parsed[k]['data'] is None:
+                raise ValueError(PART_LABELS[k] + ': ' + parsed[k]['error'])
+            out[k] = parsed[k]['data']
+    if 'projects' in out and parsed['projects']['sheet']:
+        out['projects_sheet'] = parsed['projects']['sheet']
+    return out
+
+
+def _coef(staff):
+    """{банк: численность} -> {банк: штатный коэффициент} = 1/EXP(n / MAX(n по банкам)).
+    Банк без численности коэффициента не получает; если максимум не больше нуля — пусто."""
+    vals = [v for v in staff.values() if isinstance(v, (int, float))]
+    mx = max(vals) if vals else None
+    if not mx or mx <= 0:
+        return {}
+    return {b: 1.0 / math.exp(v / mx) for b, v in staff.items() if isinstance(v, (int, float))}
+
+
+def _points(columns, rows, banks):
+    """Сумма баллов по кварталам из таблицы проектов: {ключ квартала: {'name', 'projects', 'banks': {банк: сумма}}}.
+    Столбец квартала — «Квартал», столбцы баллов — с названием ТБ. Нечисловые значения («-») не считаются."""
+    norms = [_norm(c) for c in columns]
+    if 'квартал' not in norms:
+        return {}, 'В таблице текущих проектов нет столбца «Квартал»'
+    qi = norms.index('квартал')
+    bcols = [(norms.index(_norm(b)), b) for b in banks if _norm(b) in norms]
+    out = {}
+    for r in rows:
+        q = r[qi] if qi < len(r) else None
+        if not _filled(q):
+            continue
+        k = _norm(q)
+        e = out.get(k)
+        if e is None:
+            e = out[k] = {'name': str(q).strip(), 'projects': 0, 'banks': {b: 0.0 for _, b in bcols}}
+        e['projects'] += 1
+        for j, b in bcols:
+            v = _num(r[j]) if j < len(r) else None
+            if v is not None and math.isfinite(v):
+                e['banks'][b] += v
+    return out, ''
 
 
 def _rows_to_data(rows):
@@ -403,6 +557,8 @@ def _parse(raw):
 # данные — в rating_quarters/rating_scores/rating_load/rating_project_*. Активная загрузка и
 # номер версии — одна строка rating_state. Все серверы, работающие с одной БД (в т.ч. на
 # сетевой папке), видят одни и те же данные; опрос сравнивает только номер версии.
+_STAFF_SQL = ("""CREATE TABLE IF NOT EXISTS rating_staff (
+        quarter TEXT NOT NULL, bank TEXT NOT NULL, value REAL, PRIMARY KEY (quarter, bank))""")
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS rating_uploads (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -413,6 +569,7 @@ _SCHEMA = (
         user_id TEXT DEFAULT '',
         username TEXT DEFAULT '',
         source TEXT DEFAULT 'upload',
+        parts TEXT DEFAULT '',
         content BLOB NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS rating_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -424,7 +581,8 @@ _SCHEMA = (
         projects_error TEXT DEFAULT '',
         projects_total INTEGER DEFAULT 0,
         edited_at TEXT DEFAULT '',
-        edited_by TEXT DEFAULT '')""",
+        edited_by TEXT DEFAULT '',
+        projects_sheet TEXT DEFAULT '')""",
     "INSERT OR IGNORE INTO rating_state (id, version) VALUES (1, 0)",
     "CREATE TABLE IF NOT EXISTS rating_quarters (pos INTEGER PRIMARY KEY, name TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS rating_scores (
@@ -436,6 +594,7 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS rating_project_cells (
         row_pos INTEGER NOT NULL, col_pos INTEGER NOT NULL, value TEXT NOT NULL,
         PRIMARY KEY (row_pos, col_pos))""",
+    _STAFF_SQL,
 )
 _DATA_TABLES = ('rating_quarters', 'rating_scores', 'rating_load',
                 'rating_project_columns', 'rating_project_cells')
@@ -481,6 +640,7 @@ def _ensure_schema(db):
                 tx.exec(sql)
         print('[rating] таблицы рейтинга созданы')
     _migrate(db)
+    _migrate_19(db)
 
 
 def _cols(db_or_tx, table):
@@ -508,7 +668,7 @@ def _migrate(db):
                       'WHERE s.id=1').fetchone()
         if row:
             try:
-                rows = (_parse(bytes(row[0])).get('load') or {}).get('rows') or []
+                rows = (((_parse(bytes(row[0])).get('load') or {}).get('data')) or {}).get('rows') or []
                 n = tx.exec('SELECT COUNT(*) FROM rating_load').fetchone()[0]
                 if n == len(rows):
                     for i, r in enumerate(rows):
@@ -522,52 +682,139 @@ def _migrate(db):
     print('[rating] таблицы рейтинга обновлены до v1.8')
 
 
+def _migrate_19(db):
+    """v1.9: численность по кварталам (rating_staff), выбранные элементы загрузки (rating_uploads.parts),
+    имя листа проектов (rating_state.projects_sheet). Существующим кварталам проставляется DEFAULT_STAFF."""
+    have = {r['name'] for r in db.query("SELECT name FROM sqlite_master WHERE type='table'")}
+    if ('rating_staff' in have and 'parts' in _cols(db, 'rating_uploads')
+            and 'projects_sheet' in _cols(db, 'rating_state')):
+        return
+    _backup_before_schema(db, 'before_rating_v19')
+    with db.transaction() as tx:
+        tx.exec(_STAFF_SQL)
+        if 'parts' not in _cols(tx, 'rating_uploads'):
+            tx.exec("ALTER TABLE rating_uploads ADD COLUMN parts TEXT DEFAULT ''")
+        if 'projects_sheet' not in _cols(tx, 'rating_state'):
+            tx.exec("ALTER TABLE rating_state ADD COLUMN projects_sheet TEXT DEFAULT ''")
+        if _fill_staff(tx):
+            tx.exec('UPDATE rating_state SET version=version+1 WHERE id=1 AND upload_id IS NOT NULL')
+    with _LOCK:
+        _CACHE['key'] = None
+        _CACHE['data'] = None
+    print('[rating] таблицы рейтинга обновлены до v1.9 (численность по кварталам)')
+
+
+def _bank_list(tx):
+    return [r[0] for r in tx.exec('SELECT bank FROM rating_scores GROUP BY row_pos ORDER BY row_pos').fetchall()]
+
+
+def _fill_staff(tx, base=None):
+    """Каждому кварталу рейтинга — численность каждого банка. Квартал без записей получает численность
+    ближайшего более нового квартала (нет — более старого); если записей нет совсем — base (лист «Штат»)
+    или DEFAULT_STAFF. Существующие записи не меняются. Возвращает число добавленных записей."""
+    quarters = [r[0] for r in tx.exec('SELECT name FROM rating_quarters ORDER BY pos').fetchall()]
+    banks = _bank_list(tx)
+    have = {}
+    for q, b, v in tx.exec('SELECT quarter, bank, value FROM rating_staff').fetchall():
+        have.setdefault(q, {})[b] = v
+    fb = {_norm(b): v for b, v in DEFAULT_STAFF}
+    fb.update({_norm(b): v for b, v in (base or {}).items()})
+    n = 0
+    for i, q in enumerate(quarters):
+        cur = have.setdefault(q, {})
+        tpl = None
+        if not cur:
+            for j in list(range(i - 1, -1, -1)) + list(range(i + 1, len(quarters))):
+                if have.get(quarters[j]):
+                    tpl = have[quarters[j]]
+                    break
+        for b in banks:
+            if b in cur:
+                continue
+            v = tpl.get(b) if tpl is not None else fb.get(_norm(b))
+            tx.exec('INSERT OR REPLACE INTO rating_staff (quarter, bank, value) VALUES (?,?,?)', (q, b, v))
+            cur[b] = v
+            n += 1
+    return n
+
+
 def _write_data(tx, data):
-    """Заменяет разобранные данные в БД (внутри транзакции)."""
-    for t in _DATA_TABLES:
-        tx.exec('DELETE FROM ' + t)
-    for qi, name in enumerate(data['quarters']):
-        tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, name))
-    for ri, row in enumerate(data['rows']):
-        for qi, v in enumerate(row['values']):
-            tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
-                    (ri, row['bank'], qi, v))
-    ld = data.get('load') or {}
-    for i, r in enumerate(ld.get('rows') or []):
-        tx.exec('INSERT INTO rating_load (pos, bank, lead, member, norm) VALUES (?,?,?,?,?)',
-                (i, r['bank'], r['lead'], r['member'], r.get('norm')))
-    pr = data.get('projects') or {}
-    for ci, name in enumerate(pr.get('columns') or []):
-        tx.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (ci, name))
-    for ri, cells in enumerate(pr.get('rows') or []):
-        for ci, v in enumerate(cells):
-            if v is not None:
-                tx.exec('INSERT INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
-                        (ri, ci, json.dumps(v, ensure_ascii=False)))
-    return (ld.get('error') or '', pr.get('error') or '', int(pr.get('total') or 0))
+    """Заменяет в БД только элементы, которые есть в data (внутри транзакции).
+    Возвращает поля rating_state для обновления (ошибки листов, число проектов, имя листа проектов)."""
+    upd = {}
+    sc = data.get('scores')
+    if sc is not None:
+        tx.exec('DELETE FROM rating_quarters')
+        tx.exec('DELETE FROM rating_scores')
+        for qi, name in enumerate(sc['quarters']):
+            tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, name))
+        for ri, row in enumerate(sc['rows']):
+            for qi, v in enumerate(row['values']):
+                tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
+                        (ri, row['bank'], qi, v))
+    ld = data.get('load')
+    if ld is not None:
+        tx.exec('DELETE FROM rating_load')
+        for i, r in enumerate(ld.get('rows') or []):
+            tx.exec('INSERT INTO rating_load (pos, bank, lead, member, norm) VALUES (?,?,?,?,?)',
+                    (i, r['bank'], r['lead'], r['member'], r.get('norm')))
+        upd['load_error'] = ld.get('error') or ''
+    pr = data.get('projects')
+    if pr is not None:
+        tx.exec('DELETE FROM rating_project_columns')
+        tx.exec('DELETE FROM rating_project_cells')
+        for ci, name in enumerate(pr.get('columns') or []):
+            tx.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (ci, name))
+        for ri, cells in enumerate(pr.get('rows') or []):
+            for ci, v in enumerate(cells):
+                if v is not None:
+                    tx.exec('INSERT INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
+                            (ri, ci, json.dumps(v, ensure_ascii=False)))
+        upd['projects_error'] = pr.get('error') or ''
+        upd['projects_total'] = int(pr.get('total') or 0)
+        if data.get('projects_sheet'):
+            upd['projects_sheet'] = data['projects_sheet']
+    stf = data.get('staff')
+    if stf is not None:
+        # лист «Штат»: численность по кварталам из таблицы «Квартал | банки», остальным кварталам — base
+        banks = _bank_list(tx) or list(stf['base'])
+        byq = {_norm(q): v for q, v in stf['by_quarter'].items()}
+        for (q,) in tx.exec('SELECT name FROM rating_quarters ORDER BY pos').fetchall():
+            src = {_norm(b): v for b, v in (byq.get(_norm(q)) or stf['base']).items()}
+            for b in banks:
+                if _norm(b) in src:
+                    tx.exec('INSERT OR REPLACE INTO rating_staff (quarter, bank, value) VALUES (?,?,?)',
+                            (q, b, src[_norm(b)]))
+    _fill_staff(tx, (stf or {}).get('base'))
+    return upd
 
 
 def _activate(db, data, user, upload=None, upload_id=None, only_if_empty=False):
-    """Одна транзакция: (новая запись архива) + замена данных + version+1 + чистка архива.
-    upload — dict для новой записи архива; upload_id — уже существующая (откат).
-    only_if_empty — для первичного импорта: ничего не делать, если данные уже есть.
-    Возвращает (upload_id, version) или None, если only_if_empty и данные уже есть."""
+    """Одна транзакция: (новая запись архива) + замена элементов из data + version+1 + чистка архива.
+    upload — dict для новой записи архива (parts — выбранные элементы); upload_id — уже существующая (откат).
+    only_if_empty — для первичного импорта: ничего не делать, если данные уже есть (загружены или созданы
+    вручную). Возвращает (upload_id, version) или None, если only_if_empty и данные уже есть."""
     uname = (user or {}).get('username', '') or ''
+    full = all(k in data for k in ('scores', 'load', 'projects'))
     with db.transaction() as tx:
         stt = tx.exec('SELECT version, upload_id FROM rating_state WHERE id=1').fetchone()
-        if only_if_empty and stt and stt[1] is not None:
+        if only_if_empty and stt and (stt[1] is not None or stt[0]):
             return None
         if upload is not None:
-            cur = tx.exec('INSERT INTO rating_uploads (file_name, size, sha256, uploaded_at, user_id, username, source, content) '
-                          'VALUES (?,?,?,?,?,?,?,?)',
+            cur = tx.exec('INSERT INTO rating_uploads (file_name, size, sha256, uploaded_at, user_id, username, source, parts, content) '
+                          'VALUES (?,?,?,?,?,?,?,?,?)',
                           (upload['file_name'], len(upload['content']), upload['sha256'], _now(),
-                           str((user or {}).get('id') or ''), uname, upload.get('source', 'upload'), upload['content']))
+                           str((user or {}).get('id') or ''), uname, upload.get('source', 'upload'),
+                           json.dumps(upload['parts']) if upload.get('parts') else '', upload['content']))
             upload_id = cur.lastrowid
-        load_err, proj_err, proj_total = _write_data(tx, data)
+        upd = _write_data(tx, data)
         version = (stt[0] if stt else 0) + 1
-        tx.exec('UPDATE rating_state SET version=?, upload_id=?, activated_at=?, activated_by=?, load_error=?, '
-                "projects_error=?, projects_total=?, edited_at='', edited_by='' WHERE id=1",
-                (version, upload_id, _now(), uname, load_err, proj_err, proj_total))
+        upd.update(version=version, upload_id=upload_id, activated_at=_now(), activated_by=uname)
+        if full:  # заменено всё — отметка о ручной правке больше не относится к данным
+            upd.update(edited_at='', edited_by='')
+        keys = sorted(upd)  # имена полей — из кода, не из запроса
+        tx.exec('UPDATE rating_state SET ' + ', '.join(k + '=?' for k in keys) + ' WHERE id=1',
+                tuple(upd[k] for k in keys))
         # архив: последние KEEP_UPLOADS загрузок, активная не удаляется никогда
         tx.exec('DELETE FROM rating_uploads WHERE id<>? AND id NOT IN '
                 '(SELECT id FROM rating_uploads ORDER BY id DESC LIMIT ?)', (upload_id, KEEP_UPLOADS))
@@ -577,9 +824,14 @@ def _activate(db, data, user, upload=None, upload_id=None, only_if_empty=False):
     return upload_id, version
 
 
+def _has_data(stt):
+    """Данные есть, если что-то загружено или создано вручную (версия выросла правкой)."""
+    return bool(stt) and (stt.get('upload_id') is not None or bool(stt.get('version')))
+
+
 def _state(db):
     return db.query_one('SELECT s.version, s.upload_id, s.activated_at, s.activated_by, s.load_error, '
-                        's.projects_error, s.projects_total, s.edited_at, s.edited_by, u.file_name, u.uploaded_at, u.username '
+                        's.projects_error, s.projects_total, s.edited_at, s.edited_by, s.projects_sheet, u.file_name, u.uploaded_at, u.username '
                         'FROM rating_state s LEFT JOIN rating_uploads u ON u.id = s.upload_id WHERE s.id=1') or {}
 
 
@@ -609,7 +861,15 @@ def _read_db(db, stt):
         if r['col_pos'] < len(cols):
             prow[-1][r['col_pos']] = json.loads(r['value'])
     perr = stt.get('projects_error') or ''
-    return {'quarters': quarters, 'rows': rows,
+    banks = [x['bank'] for x in rows] or [b for b, _ in DEFAULT_STAFF]
+    staff = {q: {} for q in quarters}
+    for r in db.query('SELECT quarter, bank, value FROM rating_staff'):
+        if r['quarter'] in staff:
+            staff[r['quarter']][r['bank']] = r['value']
+    points, points_error = _points(cols, prow, banks)
+    return {'quarters': quarters, 'rows': rows, 'banks': banks, 'staff': staff,
+            'points': points, 'points_error': points_error if cols else '',
+            'default_staff': dict(DEFAULT_STAFF), 'projects_sheet': stt.get('projects_sheet') or '',
             'load': {'rows': load_rows, 'duplicates': dups, 'error': stt.get('load_error') or ''},
             'projects': {'columns': cols, 'rows': prow, 'row_pos': ppos,
                          'total': int(stt.get('projects_total') or 0), 'error': perr},
@@ -623,7 +883,7 @@ def _load(db, force=False):
     force=True (кнопка «Обновить») перечитывает БД мимо кеша, но не чаще FORCE_MIN_GAP.
     ValueError — данных ещё нет."""
     stt = _state(db)
-    if not stt or stt.get('upload_id') is None:
+    if not _has_data(stt):
         raise ValueError(NO_DATA_MSG)
     key = stt['version']
     with _LOCK:
@@ -644,7 +904,7 @@ def _initial_import(db):
     (rating.xlsx_path или путь по умолчанию). Ошибка импорта не мешает запуску."""
     try:
         stt = _state(db)
-        if stt.get('upload_id') is not None:
+        if _has_data(stt):
             return
         path_str = (db.get_setting(SETTING_KEY, '') or '').strip() or DEFAULT_PATH
         p = _resolve(path_str)
@@ -652,14 +912,14 @@ def _initial_import(db):
             print('[rating] первичный импорт: файл не найден (%s), таблицу нужно загрузить вручную' % p)
             return
         raw = p.read_bytes()
-        data = _parse(raw)
+        data = _select(_parse(raw))
         res = _activate(db, data, {'username': 'импорт при запуске'},
                         upload={'file_name': p.name[:255], 'content': raw,
                                 'sha256': hashlib.sha256(raw).hexdigest(), 'source': 'import'},
                         only_if_empty=True)
         if res:
             print('[rating] первичный импорт: %s -> БД (банков %d, кварталов %d)'
-                  % (p.name, len(data['rows']), len(data['quarters'])))
+                  % (p.name, len(data['scores']['rows']), len(data['scores']['quarters'])))
     except ValueError as e:
         print('[rating] первичный импорт: файл не разобран: %s' % e)
     except Exception as e:
@@ -734,13 +994,14 @@ def _int(v, what):
         raise ValueError('Некорректный ' + what)
 
 
-def _edit(db, user, base_version, apply):
+def _edit(db, user, base_version, apply, allow_empty=False):
     """Одна транзакция: проверка версии -> apply(tx) -> version+1, edited_at/edited_by.
-    apply возвращает список изменений; пустой — БД не меняется. EditConflict — версия ушла."""
+    apply возвращает список изменений; пустой — БД не меняется. EditConflict — версия ушла.
+    allow_empty — правка рейтинга возможна и без загруженного файла (данные с нуля)."""
     uname = (user or {}).get('username', '') or ''
     with db.transaction() as tx:
         stt = tx.exec('SELECT version, upload_id FROM rating_state WHERE id=1').fetchone()
-        if not stt or stt[1] is None:
+        if not stt or (stt[1] is None and not stt[0] and not allow_empty):
             raise ValueError(NO_DATA_MSG)
         if str(stt[0]) != str(base_version):
             raise EditConflict()
@@ -755,23 +1016,81 @@ def _edit(db, user, base_version, apply):
     return version, changes
 
 
-def _apply_scores(items):
+def _apply_rating(body):
+    """Окно правки рейтинга: весь набор кварталов, численность и итоговые баллы сразу.
+    body: quarters — названия по порядку (новые сверху); banks — банки (как в БД, не меняются);
+    scores / staff — [банк][квартал]. Квартал, которого нет в списке, удаляется вместе с численностью."""
+    quarters, banks = body.get('quarters'), body.get('banks')
+    scores, staff = body.get('scores'), body.get('staff')
+    if not isinstance(quarters, list) or not isinstance(banks, list) or len(quarters) > MAX_QUARTERS:
+        raise ValueError('Некорректный формат данных рейтинга')
+    names, seen = [], set()
+    for q in quarters:
+        n = re.sub(r'\s+', ' ', str(q if q is not None else '')).strip()
+        if not n:
+            raise ValueError('Название квартала не может быть пустым')
+        if len(n) > MAX_QUARTER_NAME:
+            raise ValueError('Название квартала длиннее %d символов' % MAX_QUARTER_NAME)
+        if _norm(n) in seen:
+            raise ValueError('Квартал «' + n + '» указан дважды')
+        seen.add(_norm(n))
+        names.append(n)
+
+    def matrix(m, what):
+        if not isinstance(m, list) or len(m) != len(banks) or not all(isinstance(r, list) and len(r) == len(names) for r in m):
+            raise ValueError('Некорректный формат данных рейтинга (' + what + ')')
+        return m
+    matrix(scores, 'баллы')
+    matrix(staff, 'численность')
+
     def apply(tx):
-        nq = tx.exec('SELECT COUNT(*) FROM rating_quarters').fetchone()[0]
-        qnames = {r[0]: r[1] for r in tx.exec('SELECT pos, name FROM rating_quarters').fetchall()}
-        banks = {r[0]: r[1] for r in tx.exec('SELECT DISTINCT row_pos, bank FROM rating_scores').fetchall()}
-        old = {(r[0], r[1]): r[2] for r in tx.exec('SELECT row_pos, quarter_pos, value FROM rating_scores').fetchall()}
-        changes = []
-        for it in items:
-            rp, qp = _int(it.get('row'), 'номер строки'), _int(it.get('q'), 'номер квартала')
-            if rp not in banks or not 0 <= qp < nq:
-                raise ValueError('Строка или квартал не найдены — обновите данные')
-            v = _edit_num(it.get('value'), banks[rp] + ', ' + qnames.get(qp, ''))
-            if old.get((rp, qp)) == v:
-                continue
-            tx.exec('INSERT OR REPLACE INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
-                    (rp, banks[rp], qp, v))
-            changes.append({'bank': banks[rp], 'quarter': qnames.get(qp, ''), 'old': old.get((rp, qp)), 'new': v})
+        old_q = [r[0] for r in tx.exec('SELECT name FROM rating_quarters ORDER BY pos').fetchall()]
+        old_banks = _bank_list(tx)
+        expected = old_banks or [b for b, _ in DEFAULT_STAFF]
+        if [str(b) for b in banks] != expected:
+            raise ValueError('Список банков изменился — обновите данные')
+        old_s = {}
+        for rp, b, qp, v in tx.exec('SELECT row_pos, bank, quarter_pos, value FROM rating_scores').fetchall():
+            if qp < len(old_q):
+                old_s[(b, old_q[qp])] = v
+        old_st = {(r[1], r[0]): r[2] for r in tx.exec('SELECT quarter, bank, value FROM rating_staff').fetchall()}
+        new_s, new_st, changes = {}, {}, []
+        for bi, b in enumerate(expected):
+            for qi, q in enumerate(names):
+                new_s[(b, q)] = _edit_num(scores[bi][qi], b + ', ' + q + ', рейтинг')
+                v = _edit_num(staff[bi][qi], b + ', ' + q + ', численность')
+                if v is not None and v < 0:
+                    raise ValueError(b + ', ' + q + ': численность не может быть отрицательной')
+                new_st[(b, q)] = v
+        for q in names:
+            if q not in old_q:
+                changes.append({'quarter': q, 'change': 'квартал добавлен'})
+        for q in old_q:
+            if q not in names:
+                changes.append({'quarter': q, 'change': 'квартал удалён'})
+        for (b, q), v in new_s.items():
+            if q in old_q and old_s.get((b, q)) != v:
+                changes.append({'bank': b, 'quarter': q, 'field': 'рейтинг', 'old': old_s.get((b, q)), 'new': v})
+        for (b, q), v in new_st.items():
+            if old_st.get((b, q), 'нет') != v and (q in old_q or v is not None):
+                changes.append({'bank': b, 'quarter': q, 'field': 'численность', 'old': old_st.get((b, q)), 'new': v})
+        if not changes and names == old_q:
+            return []
+        if not changes:
+            changes.append({'change': 'порядок кварталов'})
+        tx.exec('DELETE FROM rating_quarters')
+        tx.exec('DELETE FROM rating_scores')
+        for qi, q in enumerate(names):
+            tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, q))
+        for bi, b in enumerate(expected):
+            for qi, q in enumerate(names):
+                tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
+                        (bi, b, qi, new_s[(b, q)]))
+                tx.exec('INSERT OR REPLACE INTO rating_staff (quarter, bank, value) VALUES (?,?,?)',
+                        (q, b, new_st[(b, q)]))
+        for q in old_q:
+            if q not in names:
+                tx.exec('DELETE FROM rating_staff WHERE quarter=?', (q,))
         return changes
     return apply
 
@@ -821,43 +1140,328 @@ def _apply_projects(items):
 
 
 # ---------------- выгрузка в XLSX ----------------
-EXPORT_KINDS = {'scores': 'Рейтинг ТБ', 'load': 'Количество текущих проектов ТБ', 'projects': 'Таблица текущих проектов'}
+# Одна кнопка «Выгрузить в Excel»: выбранные элементы — листами одной книги, оформление листов — как
+# у прежних выгрузок отдельных элементов (жирная шапка, ширина по содержимому, закреплённая шапка, фильтр).
+EXPORT_NAME = 'Рейтинг и загрузка ТБ'
 _RE_DMY = re.compile(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})(?: (\d{1,2}):(\d{2}))?$')
 
 
-def _export_xlsx(kind, data):
-    """Один элемент раздела -> bytes XLSX. openpyxl, без него — встроенный xlsx_lite (без форматов чисел)."""
+def _export_book(parts, data, templates=()):
+    """parts — элементы из PARTS, data — _load(), templates — исходные XLSX из архива загрузок (новые первыми).
+    -> bytes XLSX. Если среди загрузок есть книга с листами выбранных элементов, она берётся шаблоном:
+    оформление, ширины, закрепление и прочие ячейки листов сохраняются, данные пишутся на прежние места
+    (рейтинг — с A1, загрузка ТБ — таблица с H15, проекты — под строкой заголовков, численность — строки
+    листа «Штат»). Формулы шаблона заменяются сохранёнными значениями, коэффициенты на листе «Штат» — формулой.
+    Элементы, листа которых нет ни в одной загрузке, — листами в раскладке исходного файла с простым оформлением."""
     try:
         import openpyxl
         from openpyxl.styles import Font
         from openpyxl.utils import get_column_letter
     except Exception:
-        import xlsx_lite as openpyxl
-        from xlsx_lite import Font, get_column_letter
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    fmt = {}  # номер столбца (с 1) -> формат числа
+        openpyxl = None
+    if openpyxl is None:
+        import xlsx_lite
+        wb = xlsx_lite.Workbook()
+        for n, kind in enumerate(parts):
+            _export_sheet(wb.active if n == 0 else wb.create_sheet(), kind, data, xlsx_lite.Font, xlsx_lite.get_column_letter)
+        out = io.BytesIO()
+        wb.save(out)
+        return out.getvalue()
+    wb, sheet_of = _export_template(openpyxl, parts, data, templates)
+    if wb is None:
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)
+    for kind in parts:
+        ws = sheet_of.get(kind)
+        if ws is None:
+            ws = wb.create_sheet()
+            _export_sheet(ws, kind, data, Font, get_column_letter)
+            continue
+        {'scores': _tpl_scores, 'load': _tpl_load, 'projects': _tpl_projects, 'staff': _tpl_staff}[kind](ws, data)
+    # порядок листов — как в исходной книге, затем новые
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
 
-    if kind == 'scores':
+
+def _part_sheet_names(kind):
+    return {'scores': (SHEET_NAME,), 'load': (LOAD_SHEET,), 'projects': PROJECTS_SHEETS, 'staff': (STAFF_SHEET,)}[kind]
+
+
+def _export_template(openpyxl, parts, data, templates):
+    """Выбирает шаблон: самая новая загрузка, в которой есть больше всего листов выбранных элементов.
+    -> (книга только с нужными листами, {элемент: лист}) или (None, {})."""
+    best = None
+    for raw in templates:
+        try:
+            names = openpyxl.load_workbook(io.BytesIO(raw), read_only=True).sheetnames
+        except Exception:
+            continue
+        found = {}
+        for kind in parts:
+            pref = data.get('projects_sheet') if kind == 'projects' else None
+            cand = [n for n in ((pref,) if pref else ()) + _part_sheet_names(kind) if n in names]
+            if cand:
+                found[kind] = cand[0]
+        if found and (best is None or len(found) > len(best[1])):
+            best = (raw, found)
+        if best and len(best[1]) == len(parts):
+            break
+    if best is None:
+        return None, {}
+    raw, found = best
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw))
+        wv = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+    except Exception:
+        return None, {}
+    keep = set(found.values())
+    for ws in list(wb.worksheets):
+        if ws.title not in keep:
+            wb.remove(ws)
+    for ch in list(getattr(wb, 'chartsheets', [])):
+        wb.remove(ch)
+    for ws in wb.worksheets:  # формулы ссылались бы на удалённые листы — оставляем значения
+        vs = wv[ws.title]
+        for row in ws.iter_rows():
+            for c in row:
+                if isinstance(c.value, str) and c.value.startswith('='):
+                    c.value = vs[c.coordinate].value
+                elif c.data_type == 'f':
+                    c.value = vs[c.coordinate].value
+    wb.active = 0
+    return wb, {k: wb[n] for k, n in found.items()}
+
+
+def _style_from(dst, src):
+    if src is not None and src.has_style:
+        dst._style = copy.copy(src._style)
+
+
+def _tpl_put(ws, r, c, v, ref=None):
+    cell = ws.cell(row=r, column=c)
+    if ref is not None:
+        _style_from(cell, ref)
+    cell.value = v
+    return cell
+
+
+def _tpl_clear(ws, r1, r2, c1, c2):
+    """Очистить прежнюю таблицу: значения и оформление (строки/столбцы сверх новых данных не остаются
+    раскрашенными). Образцы стилей функции-писатели берут до очистки."""
+    from openpyxl.styles.cell_style import StyleArray
+    for r in range(r1, r2 + 1):
+        for c in range(c1, c2 + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.value = None
+            cell._style = StyleArray()
+
+
+def _tpl_extent(ws, r0, c0, down=True):
+    """Сколько подряд заполненных ячеек от (r0, c0) вниз (down) или вправо."""
+    n = 0
+    while True:
+        v = ws.cell(row=r0 + n, column=c0).value if down else ws.cell(row=r0, column=c0 + n).value
+        if not _filled(v):
+            return n
+        n += 1
+
+
+def _tpl_scores(ws, data):
+    from openpyxl.utils import get_column_letter
+    qs, rows = list(data['quarters']), data['rows']
+    old_w, old_h = max(1, _tpl_extent(ws, 1, 1, False)), max(1, _tpl_extent(ws, 1, 1))
+    h_bank, h_q = ws.cell(row=1, column=1), ws.cell(row=1, column=min(2, old_w))
+    b_bank, b_q = ws.cell(row=2, column=1), ws.cell(row=2, column=min(2, old_w))
+    hs = {k: copy.copy(v._style) for k, v in (('hb', h_bank), ('hq', h_q), ('bb', b_bank), ('bq', b_q))}
+    last_w = ws.column_dimensions[get_column_letter(old_w)].width
+    _tpl_clear(ws, 1, max(old_h, len(rows) + 1), 1, max(old_w, len(qs) + 1))
+    c = ws.cell(row=1, column=1); c._style = copy.copy(hs['hb']); c.value = 'Банк'
+    for j, q in enumerate(qs, 2):
+        c = ws.cell(row=1, column=j); c._style = copy.copy(hs['hq']); c.value = q
+        if j > old_w and last_w:
+            ws.column_dimensions[get_column_letter(j)].width = last_w
+    for i, r in enumerate(rows, 2):
+        c = ws.cell(row=i, column=1); c._style = copy.copy(hs['bb']); c.value = r['bank']
+        for j, v in enumerate(r['values'], 2):
+            c = ws.cell(row=i, column=j); c._style = copy.copy(hs['bq']); c.value = v
+
+
+def _tpl_load(ws, data):
+    """Таблица с H15: столбцы по заголовкам шаблона; «Нагрузка общ» = сумма, «Нормативная численность» —
+    численность ТБ последнего квартала, «Загрузка нормативная» — из БД."""
+    r0, c0 = LOAD_ANCHOR[0] + 1, LOAD_ANCHOR[1] + 1
+    width = max(1, _tpl_extent(ws, r0, c0, False))
+    old_h = _tpl_extent(ws, r0 + 1, c0)
+    heads = [_norm(ws.cell(row=r0, column=c0 + k).value) for k in range(width)]
+    body_ref = [copy.copy(ws.cell(row=r0 + 1, column=c0 + k)._style) for k in range(width)]
+    rows = (data.get('load') or {}).get('rows') or []
+    q0 = data['quarters'][0] if data.get('quarters') else None
+    staff = (data.get('staff') or {}).get(q0) or {}
+    _tpl_clear(ws, r0 + 1, r0 + max(old_h, len(rows)), c0, c0 + width - 1)
+    for i, r in enumerate(rows, r0 + 1):
+        tot = (r['lead'] or 0) + (r['member'] or 0)
+        for k, h in enumerate(heads):
+            if h == 'тб':
+                v = r['bank']
+            elif h == _norm(LOAD_FIELDS['lead']):
+                v = r['lead']
+            elif h == _norm(LOAD_FIELDS['member']):
+                v = r['member']
+            elif h == _norm(LOAD_FIELDS['norm']):
+                v = r.get('norm')
+            elif 'общ' in h:
+                v = tot
+            elif 'численност' in h:
+                v = staff.get(r['bank'])
+            else:
+                v = None
+            c = ws.cell(row=i, column=c0 + k)
+            c._style = copy.copy(body_ref[k])
+            c.value = v
+
+
+def _tpl_projects(ws, data):
+    rows_all = [tuple(c.value for c in r) for r in ws.iter_rows(max_row=min(ws.max_row, 300))]
+    hdr = None
+    for i, r in enumerate(rows_all):
+        ns = {_norm(v) for v in r if _filled(v)}
+        if 'название проекта' in ns and 'квартал' in ns:
+            hdr = i + 1
+            break
+    if hdr is None:
+        hdr = next((i + 1 for i, r in enumerate(rows_all) if any(_filled(v) for v in r)), 1)
+    width = 0
+    for j in range(1, ws.max_column + 1):
+        if _filled(ws.cell(row=hdr, column=j).value):
+            width = j
+    tnames = [_norm(ws.cell(row=hdr, column=j).value) for j in range(1, width + 1)]
+    pr = data.get('projects') or {}
+    cols, prow = list(pr.get('columns') or []), pr.get('rows') or []
+    our = {_norm(n): k for k, n in enumerate(cols)}
+    oi = our.get(_norm(ORDER_COL))
+    extra = [n for n in cols if _norm(n) not in tnames and _norm(n) != _norm(ORDER_COL)]
+    hstyle = copy.copy(ws.cell(row=hdr, column=max(1, width))._style)
+    for n in extra:  # столбцы, которых нет в шаблоне, — в конец
+        width += 1
+        tnames.append(_norm(n))
+        c = ws.cell(row=hdr, column=width); c._style = copy.copy(hstyle); c.value = n
+    body_ref = [copy.copy(ws.cell(row=hdr + 1, column=j)._style) for j in range(1, width + 1)]
+    old = {}  # исходные значения пропущенных столбцов («Номер», «Дата обновления») по номеру строки листа
+    skip_j = [j for j, n in enumerate(tnames) if n in PROJECTS_SKIP_COLS]
+    last = hdr
+    for r in range(hdr + 1, ws.max_row + 1):
+        if any(_filled(ws.cell(row=r, column=j + 1).value) for j in range(width)):
+            last = r
+        old[r - hdr] = {j: ws.cell(row=r, column=j + 1).value for j in skip_j}
+    date_cols = {j for j, n in enumerate(tnames) if n.startswith('дата') and n not in PROJECTS_SKIP_COLS}
+    _tpl_clear(ws, hdr + 1, max(last, hdr + len(prow)), 1, width)
+    for i, cells in enumerate(prow, 1):
+        k = cells[oi] if oi is not None and isinstance(cells[oi], int) else None
+        for j, n in enumerate(tnames):
+            if n in PROJECTS_SKIP_COLS:
+                v = (old.get(k) or {}).get(j) if k else None
+            else:
+                ci = our.get(n)
+                v = cells[ci] if ci is not None and ci < len(cells) else None
+                m = _RE_DMY.match(v) if j in date_cols and isinstance(v, str) else None
+                if m:
+                    try:
+                        v = datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)),
+                                     int(m.group(4) or 0), int(m.group(5) or 0))
+                    except ValueError:
+                        pass
+            c = ws.cell(row=hdr + i, column=j + 1)
+            c._style = copy.copy(body_ref[j])
+            c.value = v
+    if ws.auto_filter and ws.auto_filter.ref:
+        from openpyxl.utils import get_column_letter
+        ws.auto_filter.ref = 'A%d:%s%d' % (hdr, get_column_letter(width), hdr + max(1, len(prow)))
+
+
+def _tpl_staff(ws, data):
+    """Лист «Штат»: строка банков, «Штатная численность…» — численность последнего квартала,
+    «Корректировка на численность» — формулой 1/EXP(n/МАКС), ниже — таблица «Квартал | банки»."""
+    from openpyxl.utils import get_column_letter
+    banks = list(data.get('banks') or [])
+    qs = list(data.get('quarters') or [])
+    st_all = data.get('staff') or {}
+    q0 = qs[0] if qs else None
+    rows = [tuple(c.value for c in r) for r in ws.iter_rows(max_row=min(ws.max_row, 300))]
+    hdr = next((i + 1 for i, r in enumerate(rows) if any(_filled(v) for v in r[1:])), 1)
+    srow = next((i + 1 for i, r in enumerate(rows) if r and _filled(r[0]) and _norm(r[0]).startswith('штатная численность')), hdr + 1)
+    crow = next((i + 1 for i, r in enumerate(rows) if r and _filled(r[0]) and _norm(r[0]).startswith('корректировка')), srow + 1)
+    qrow = next((i + 1 for i, r in enumerate(rows) if r and _filled(r[0]) and _norm(r[0]) == 'квартал'), None)
+    old_w = max(1, _tpl_extent(ws, hdr, 2, False))
+    ref = {k: copy.copy(ws.cell(row=r, column=c)._style) for k, (r, c) in
+           {'h': (hdr, 2), 's0': (srow, 1), 's': (srow, 2), 'c0': (crow, 1), 'c': (crow, 2)}.items()}
+    if qrow:  # прежняя таблица по кварталам — убрать целиком
+        _tpl_clear(ws, qrow, qrow + _tpl_extent(ws, qrow, 1), 1, max(old_w, len(banks)) + 1)
+    _tpl_clear(ws, hdr, hdr, 2, max(old_w, len(banks)) + 1)
+    _tpl_clear(ws, srow, srow, 2, max(old_w, len(banks)) + 1)
+    _tpl_clear(ws, crow, crow, 2, max(old_w, len(banks)) + 1)
+    last = get_column_letter(len(banks) + 1)
+    _tpl_put(ws, srow, 1, STAFF_LABEL)
+    _tpl_put(ws, crow, 1, COEF_LABEL)
+    for j, b in enumerate(banks, 2):
+        L = get_column_letter(j)
+        c = ws.cell(row=hdr, column=j); c._style = copy.copy(ref['h']); c.value = b
+        c = ws.cell(row=srow, column=j); c._style = copy.copy(ref['s']); c.value = (st_all.get(q0) or {}).get(b)
+        c = ws.cell(row=crow, column=j); c._style = copy.copy(ref['c'])
+        c.value = '=1/EXP(%s%d/MAX($B$%d:$%s$%d))' % (L, srow, srow, last, srow)
+    q1 = qrow or (max(srow, crow) + 2)
+    c = ws.cell(row=q1, column=1); c._style = copy.copy(ref['h']); c.value = 'Квартал'
+    for j, b in enumerate(banks, 2):
+        c = ws.cell(row=q1, column=j); c._style = copy.copy(ref['h']); c.value = b
+    for i, q in enumerate(qs, q1 + 1):
+        c = ws.cell(row=i, column=1); c._style = copy.copy(ref['s0']); c.value = q
+        for j, b in enumerate(banks, 2):
+            c = ws.cell(row=i, column=j); c._style = copy.copy(ref['s']); c.value = (st_all.get(q) or {}).get(b)
+
+
+def _export_sheet(ws, kind, data, Font, get_column_letter):
+    """Лист элемента без шаблона: имена листов и места таблиц — как в исходной книге (файл можно загрузить
+    обратно), оформление простое: жирная шапка, ширина по содержимому."""
+    fmt = {}  # номер столбца (от r0/c0, с 1) -> формат числа
+    r0, c0 = 1, 1
+    pre = []  # строки над таблицей (лист «Штат»)
+    banks = list(data.get('banks') or [])
+    if kind == 'staff':
+        ws.title = STAFF_SHEET
+        st_all = data.get('staff') or {}
+        q0 = data['quarters'][0] if data.get('quarters') else None
+        last = get_column_letter(len(banks) + 1)
+        pre = [[None] + banks,
+               [STAFF_LABEL] + [(st_all.get(q0) or {}).get(b) for b in banks],
+               [COEF_LABEL] + ['=1/EXP(%s2/MAX($B$2:$%s$2))' % (get_column_letter(j), last) for j in range(2, len(banks) + 2)]]
+        r0 = 5
+        header = ['Квартал'] + banks
+        body = [[q] + [(st_all.get(q) or {}).get(b) for b in banks] for q in data['quarters']]
+    elif kind == 'scores':
         ws.title = SHEET_NAME
         header = ['Банк'] + list(data['quarters'])
         body = [[r['bank']] + list(r['values']) for r in data['rows']]
     elif kind == 'load':
-        ws.title = 'Загрузка ТБ'
-        header = ['ТБ', LOAD_FIELDS['lead'], LOAD_FIELDS['member'], 'Нагрузка общ', LOAD_FIELDS['norm']]
-        body = [[r['bank'], r['lead'], r['member'], (r['lead'] or 0) + (r['member'] or 0), r.get('norm')]
+        ws.title = LOAD_SHEET
+        r0, c0 = LOAD_ANCHOR[0] + 1, LOAD_ANCHOR[1] + 1
+        q0 = data['quarters'][0] if data.get('quarters') else None
+        st0 = (data.get('staff') or {}).get(q0) or {}
+        header = ['ТБ', LOAD_FIELDS['lead'], LOAD_FIELDS['member'], 'Нагрузка общ', 'Нормативная численность', LOAD_FIELDS['norm']]
+        body = [[r['bank'], r['lead'], r['member'], (r['lead'] or 0) + (r['member'] or 0), st0.get(r['bank']), r.get('norm')]
                 for r in (data.get('load') or {}).get('rows') or []]
-        fmt[5] = '0.0%'
+        fmt[6] = '0.0%'
     else:
-        ws.title = 'Текущие проекты'
+        ws.title = data.get('projects_sheet') or PROJECTS_SHEETS[0]
         pr = data.get('projects') or {}
-        header = list(pr.get('columns') or [])
-        date_cols = {j for j, n in enumerate(header) if _norm(n).startswith('дата')}
+        header = [n for n in (pr.get('columns') or []) if _norm(n) != _norm(ORDER_COL)]
+        idx = [j for j, n in enumerate(pr.get('columns') or []) if _norm(n) != _norm(ORDER_COL)]
+        date_cols = {k for k, n in enumerate(header) if _norm(n).startswith('дата')}
         body = []
         for cells in pr.get('rows') or []:
             row = []
-            for j, v in enumerate(cells):
-                m = _RE_DMY.match(v) if j in date_cols and isinstance(v, str) else None
+            for k, j in enumerate(idx):
+                v = cells[j] if j < len(cells) else None
+                m = _RE_DMY.match(v) if k in date_cols and isinstance(v, str) else None
                 if m:
                     try:
                         v = datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)),
@@ -866,32 +1470,38 @@ def _export_xlsx(kind, data):
                         pass
                 row.append(v)
             body.append(row)
-        for j in date_cols:
-            fmt[j + 1] = 'DD.MM.YYYY'
+        for k in date_cols:
+            fmt[k + 1] = 'DD.MM.YYYY'
     bold = Font(bold=True)
-    for j, h in enumerate(header, 1):
-        ws.cell(row=1, column=j, value=h).font = bold
-    widths = [len(str(h)) for h in header]
-    for i, r in enumerate(body, 2):
+    for i, r in enumerate(pre, 1):
         for j, v in enumerate(r, 1):
+            if v is not None:
+                c = ws.cell(row=i, column=j, value=v)
+                if i == 1 or j == 1:
+                    c.font = bold
+    for j, h in enumerate(header):
+        ws.cell(row=r0, column=c0 + j, value=h).font = bold
+    widths = [len(str(h)) for h in header]
+    for i, r in enumerate(body, r0 + 1):
+        for j, v in enumerate(r):
             if v is None:
                 continue
-            c = ws.cell(row=i, column=j, value=v)
-            if j in fmt:
+            c = ws.cell(row=i, column=c0 + j, value=v)
+            if j + 1 in fmt:
                 try:
-                    c.number_format = fmt[j]
+                    c.number_format = fmt[j + 1]
                 except AttributeError:
                     pass
-            if j <= len(widths):
-                widths[j - 1] = max(widths[j - 1], min(len(str(v)), 60))
-    for j, w in enumerate(widths, 1):
-        ws.column_dimensions[get_column_letter(j)].width = max(8, min(w + 2, 62))
-    ws.freeze_panes = 'A2'
-    if header:
-        ws.auto_filter.ref = 'A1:%s%d' % (get_column_letter(len(header)), max(1, len(body) + 1))
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
+            if j < len(widths):
+                widths[j] = max(widths[j], min(len(str(v)), 60))
+    if kind == 'staff':
+        widths[0] = max(widths[0], len(STAFF_LABEL))
+    for j, w in enumerate(widths):
+        ws.column_dimensions[get_column_letter(c0 + j)].width = max(8, min(w + 2, 62))
+    if kind in ('scores', 'projects'):
+        ws.freeze_panes = 'A2'
+        if header:
+            ws.auto_filter.ref = 'A1:%s%d' % (get_column_letter(len(header)), max(1, len(body) + 1))
 
 
 def register(app, db, hooks):
@@ -926,12 +1536,13 @@ def register(app, db, hooks):
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
         out = {'success': True, 'can_upload': u.get('role') == 'admin', 'can_edit': u.get('role') == 'admin'}
+        stt0 = None
         try:
             refresh = request.args.get('refresh') == '1'
             known = request.args.get('v')
             if known and not refresh:
                 stt = _state(db)  # дешёвая проверка: только номер версии
-                if stt.get('upload_id') is not None and str(stt['version']) == known:
+                if _has_data(stt) and str(stt['version']) == known:
                     out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')),
                                source_file=stt.get('file_name') or '', activated_by=stt.get('activated_by') or '',
                                edited_at=_fmt_ts(stt.get('edited_at')), edited_by=stt.get('edited_by') or '')
@@ -940,43 +1551,91 @@ def register(app, db, hooks):
             out.update(quarters=data['quarters'], rows=data['rows'], load=data.get('load'),
                        projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
                        source_file=data['source_file'], activated_by=data['activated_by'],
-                       edited_at=data['edited_at'], edited_by=data['edited_by'])
+                       edited_at=data['edited_at'], edited_by=data['edited_by'],
+                       banks=data['banks'], staff=data['staff'], points=data['points'],
+                       points_error=data['points_error'], default_staff=data['default_staff'])
         except ValueError as e:
-            out.update(quarters=[], rows=[], version='', file_error=str(e))
+            # данных ещё нет: администратор может загрузить файл или создать рейтинг с нуля
+            try:
+                stt0 = _state(db)
+            except Exception:
+                stt0 = {}
+            out.update(quarters=[], rows=[], version=str((stt0 or {}).get('version') or 0), file_error=str(e),
+                       no_data=True, banks=[b for b, _ in DEFAULT_STAFF], staff={}, points={},
+                       default_staff=dict(DEFAULT_STAFF))
         except Exception as e:
             print('[rating] data: %s: %s' % (type(e).__name__, e))
             out.update(quarters=[], rows=[], version='', file_error='Ошибка чтения таблицы из базы')
         return jsonify(out)
+
+    def _upload_raw():
+        """Файл из multipart-запроса -> (имя, bytes) или (None, ответ с ошибкой)."""
+        if request.content_length and request.content_length > MAX_UPLOAD + 256 * 1024:
+            return None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
+        f = request.files.get('file')
+        if not f or not f.filename:
+            return None, (jsonify({'success': False, 'error': 'Файл не выбран'}), 400)
+        name = Path(f.filename.replace('\\', '/')).name[:255]
+        if Path(name).suffix.lower() not in ALLOWED_EXT:
+            return None, (jsonify({'success': False, 'error': 'Нужен файл .xlsx'}), 400)
+        raw = f.stream.read(MAX_UPLOAD + 1)
+        if len(raw) > MAX_UPLOAD:
+            return None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
+        return (name, raw), None
+
+    def _parts_info(parsed):
+        return [{'key': k, 'label': PART_LABELS[k], 'ok': parsed[k]['data'] is not None, 'sheet': parsed[k]['sheet'],
+                 'error': parsed[k]['error'],
+                 'summary': _part_summary(k, parsed[k]['data']) if parsed[k]['data'] is not None else ''}
+                for k in PARTS]
+
+    @app.route('/api/plugins/rating/upload/inspect', methods=['POST'])
+    def _rating_upload_inspect():
+        """Шаг 1 загрузки: какие элементы есть в файле. БД не меняется."""
+        u, err = _admin('Загружать таблицу может только администратор')
+        if err:
+            return err
+        got, err = _upload_raw()
+        if err:
+            return err
+        try:
+            parsed = _parse(got[1])
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        parts = _parts_info(parsed)
+        if not any(p['ok'] for p in parts):
+            return jsonify({'success': False, 'error': 'В файле нет ни одного известного листа: ' +
+                            '; '.join(p['error'] for p in parts)}), 400
+        return jsonify({'success': True, 'file': got[0], 'parts': parts})
 
     @app.route('/api/plugins/rating/upload', methods=['POST'])
     def _rating_upload():
         u, err = _admin('Загружать таблицу может только администратор')
         if err:
             return err
-        if request.content_length and request.content_length > MAX_UPLOAD + 256 * 1024:
-            return jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400
-        f = request.files.get('file')
-        if not f or not f.filename:
-            return jsonify({'success': False, 'error': 'Файл не выбран'}), 400
-        name = Path(f.filename.replace('\\', '/')).name[:255]
-        if Path(name).suffix.lower() not in ALLOWED_EXT:
-            return jsonify({'success': False, 'error': 'Нужен файл .xlsx'}), 400
-        raw = f.stream.read(MAX_UPLOAD + 1)
-        if len(raw) > MAX_UPLOAD:
-            return jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400
+        got, err = _upload_raw()
+        if err:
+            return err
+        name, raw = got
+        sel = request.form.get('parts')
+        selected = None if sel is None else [p for p in sel.split(',') if p in PARTS]
         try:
-            data = _parse(raw)
+            parsed = _parse(raw)
+            data = _select(parsed, selected)
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
+        loaded = [k for k in PARTS if k in data]
         sha = hashlib.sha256(raw).hexdigest()
         try:
-            upload_id, version = _activate(db, data, u, upload={'file_name': name, 'content': raw, 'sha256': sha})
+            upload_id, version = _activate(db, data, u, upload={'file_name': name, 'content': raw, 'sha256': sha,
+                                                                 'parts': selected})
         except Exception as e:
             print('[rating] upload save: %s: %s' % (type(e).__name__, e))
             return jsonify({'success': False, 'error': 'Не удалось сохранить таблицу в базу'}), 500
-        _audit(u, 'upload', upload_id, {'file': name, 'size': len(raw), 'sha256': sha, 'version': version})
+        _audit(u, 'upload', upload_id, {'file': name, 'size': len(raw), 'sha256': sha, 'version': version,
+                                        'parts': loaded})
         return jsonify({'success': True, 'file': name, 'upload_id': upload_id, 'version': str(version),
-                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
+                        'parts': [PART_LABELS[k] for k in loaded]})
 
     @app.route('/api/plugins/rating/uploads', methods=['GET'])
     def _rating_uploads():
@@ -984,10 +1643,15 @@ def register(app, db, hooks):
         if err:
             return err
         stt = _state(db)
+        def labels(p):
+            try:
+                return [PART_LABELS[k] for k in json.loads(p)] if p else []
+            except Exception:
+                return []
         items = [{'id': r['id'], 'file': r['file_name'], 'size': r['size'], 'uploaded_at': _fmt_ts(r['uploaded_at']),
                   'username': r['username'] or '', 'source': r['source'] or 'upload',
-                  'active': r['id'] == stt.get('upload_id')}
-                 for r in db.query('SELECT id, file_name, size, uploaded_at, username, source FROM rating_uploads ORDER BY id DESC')]
+                  'parts': labels(r['parts']), 'active': r['id'] == stt.get('upload_id')}
+                 for r in db.query('SELECT id, file_name, size, uploaded_at, username, source, parts FROM rating_uploads ORDER BY id DESC')]
         return jsonify({'success': True, 'items': items, 'keep': KEEP_UPLOADS})
 
     @app.route('/api/plugins/rating/uploads/activate', methods=['POST'])
@@ -1000,11 +1664,15 @@ def register(app, db, hooks):
             uid = int(body.get('id'))
         except (TypeError, ValueError):
             return jsonify({'success': False, 'error': 'Некорректный номер загрузки'}), 400
-        row = db.query_one('SELECT id, file_name, content FROM rating_uploads WHERE id=?', (uid,))
+        row = db.query_one('SELECT id, file_name, parts, content FROM rating_uploads WHERE id=?', (uid,))
         if not row:
             return jsonify({'success': False, 'error': 'Загрузка не найдена (возможно, удалена из архива)'}), 404
         try:
-            data = _parse(bytes(row['content']))
+            selected = json.loads(row['parts']) if row['parts'] else None
+        except Exception:
+            selected = None
+        try:
+            data = _select(_parse(bytes(row['content'])), selected)
         except ValueError as e:
             return jsonify({'success': False, 'error': 'Архивный файл не разобран: ' + str(e)}), 400
         old = _state(db).get('upload_id')
@@ -1015,7 +1683,7 @@ def register(app, db, hooks):
             return jsonify({'success': False, 'error': 'Не удалось переключить загрузку'}), 500
         _audit(u, 'activate', uid, {'file': row['file_name'], 'previous_upload_id': old, 'version': version})
         return jsonify({'success': True, 'file': row['file_name'], 'version': str(version),
-                        'quarters': len(data['quarters']), 'banks': len(data['rows'])})
+                        'parts': [PART_LABELS[k] for k in PARTS if k in data]})
 
     def _edit_route(body_key, make_apply, entity, deny_msg):
         u, err = _admin(deny_msg)
@@ -1023,8 +1691,11 @@ def register(app, db, hooks):
             return err
         body = request.get_json(silent=True) or {}
         try:
-            items = _edit_items(body, body_key)
-            version, changes = _edit(db, u, body.get('version'), make_apply(items))
+            if body_key is None:  # правка рейтинга: весь набор сразу, возможна и без загруженного файла
+                version, changes = _edit(db, u, body.get('version'), make_apply(body), allow_empty=True)
+            else:
+                items = _edit_items(body, body_key)
+                version, changes = _edit(db, u, body.get('version'), make_apply(items))
         except EditConflict:
             return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
         except ValueError as e:
@@ -1037,9 +1708,9 @@ def register(app, db, hooks):
                    entity='rating_data')
         return jsonify({'success': True, 'version': str(version), 'changes': len(changes)})
 
-    @app.route('/api/plugins/rating/edit/scores', methods=['POST'])
-    def _rating_edit_scores():
-        return _edit_route('cells', _apply_scores, 'scores', 'Менять данные рейтинга может только администратор')
+    @app.route('/api/plugins/rating/edit/rating', methods=['POST'])
+    def _rating_edit_rating():
+        return _edit_route(None, _apply_rating, 'rating', 'Менять данные рейтинга может только администратор')
 
     @app.route('/api/plugins/rating/edit/load', methods=['POST'])
     def _rating_edit_load():
@@ -1049,22 +1720,31 @@ def register(app, db, hooks):
     def _rating_edit_projects():
         return _edit_route('cells', _apply_projects, 'projects', 'Менять таблицу проектов может только администратор')
 
-    @app.route('/api/plugins/rating/export/<kind>', methods=['GET'])
-    def _rating_export(kind):
+    def _export_templates():
+        """Исходные файлы из архива загрузок, новые первыми: шаблоны оформления для выгрузки."""
+        try:
+            return [bytes(r['content']) for r in db.query('SELECT content FROM rating_uploads ORDER BY id DESC')]
+        except Exception as e:
+            print('[rating] export templates: ' + str(e))
+            return []
+
+    @app.route('/api/plugins/rating/export', methods=['GET'])
+    def _rating_export():
         if not _user():
             return jsonify({'success': False, 'error': 'auth'}), 401
-        if kind not in EXPORT_KINDS:
-            return jsonify({'success': False, 'error': 'Неизвестный элемент'}), 404
+        parts = [p for p in PARTS if p in (request.args.get('parts') or '').split(',')]
+        if not parts:
+            return jsonify({'success': False, 'error': 'Выберите, что выгрузить'}), 400
         try:
-            data = _load(db)
-            raw = _export_xlsx(kind, data)
+            raw = _export_book(parts, _load(db), _export_templates())
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 404
         except Exception as e:
-            print('[rating] export %s: %s: %s' % (kind, type(e).__name__, e))
+            print('[rating] export %s: %s: %s' % (parts, type(e).__name__, e))
             return jsonify({'success': False, 'error': 'Не удалось сформировать файл'}), 500
         from flask import send_file
-        name = EXPORT_KINDS[kind] + ' ' + datetime.now().strftime('%d.%m.%Y') + '.xlsx'
+        title = PART_LABELS[parts[0]] if len(parts) == 1 else EXPORT_NAME
+        name = title + ' ' + datetime.now().strftime('%d.%m.%Y') + '.xlsx'
         resp = send_file(io.BytesIO(raw), as_attachment=True, download_name=name, max_age=0,
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         resp.headers['Cache-Control'] = 'no-store'
@@ -1250,6 +1930,23 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .re-inp.changed{border-color:var(--ui-accent, #2e9e4f);background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
       '#panel-rating .re-inp.bad{border-color:var(--ui-err, #e74c3c);background:rgba(231,76,60,.08)}',
       '#panel-rating .re-foot{display:flex;justify-content:flex-end;gap:8px}',
+      '#panel-rating .re-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
+      '#panel-rating .re-bar .re-sp{flex:1}',
+      '#panel-rating .re-sec{font-weight:700;font-size:13px;color:var(--trk-text);padding:8px 6px 4px}',
+      '#panel-rating .re-qh{display:flex;align-items:center;gap:4px}',
+      '#panel-rating .re-qname{width:112px;box-sizing:border-box;padding:3px 6px;border:1px solid var(--trk-input-border);border-radius:6px;background:var(--trk-input-bg);color:var(--trk-text);font:inherit;font-weight:700}',
+      '#panel-rating .re-qname.changed{border-color:var(--ui-accent, #2e9e4f)}',
+      '#panel-rating .re-qname.bad{border-color:var(--ui-err, #e74c3c);background:rgba(231,76,60,.08)}',
+      '#panel-rating .re-qdel{border:0;background:none;color:var(--trk-meta);cursor:pointer;font-size:16px;line-height:1;padding:0 2px}',
+      '#panel-rating .re-qdel:hover{color:var(--ui-err, #e74c3c)}',
+      '#panel-rating .re-qlab{display:block;width:112px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '#panel-rating .re-coef{color:var(--trk-meta);font-size:12px;text-align:right}',
+      '#panel-rating .rt-parts{display:flex;flex-direction:column;gap:6px;margin:4px 0}',
+      '#panel-rating .rt-part{display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid var(--trk-card-border);border-radius:10px;color:var(--trk-text);font-size:13px;cursor:pointer}',
+      '#panel-rating .rt-part.off{opacity:.6;cursor:default}',
+      '#panel-rating .rt-part input{margin-top:2px}',
+      '#panel-rating .rt-part .rt-meta{display:block}',
+      '#panel-rating .rt-parts-foot{display:flex;justify-content:flex-end;gap:8px}',
       /* режим редактирования таблицы проектов */
       '#panel-rating .rp-edit-acts{display:inline-flex;gap:6px}',
       '#panel-rating .rp-edit-acts[hidden]{display:none}',
@@ -1522,8 +2219,7 @@ function projMetaHtml(shown){
 function renderProjTools(){
     var t = byId('ratingProjectsTools');
     if (!t || byId('rpColsBtn')) return;
-    t.innerHTML = '<button type="button" class="rt-ibtn rt-export" id="rpExport" data-export="projects" title="Выгрузить таблицу в Excel" aria-label="Выгрузить таблицу текущих проектов в Excel">' + ICON_DOWNLOAD + '</button>' +
-        '<button type="button" class="rt-ibtn" id="rpEditBtn" hidden aria-pressed="false" title="Редактировать таблицу" aria-label="Редактировать таблицу текущих проектов">' + ICON_EDIT + '</button>' +
+    t.innerHTML = '<button type="button" class="rt-ibtn" id="rpEditBtn" hidden aria-pressed="false" title="Редактировать таблицу" aria-label="Редактировать таблицу текущих проектов">' + ICON_EDIT + '</button>' +
         '<span class="rp-edit-acts" id="rpEditActs" hidden><button type="button" class="rt-tbtn rt-primary" id="rpEditSave">Сохранить</button>' +
         '<button type="button" class="rt-tbtn" id="rpEditCancel">Отмена</button></span>' +
         '<button type="button" class="rt-tbtn" id="rpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие колонки показывать и в каком порядке">' +
@@ -2081,8 +2777,9 @@ function renderChart(){
     if (!box) return;
     var d = st.data, qs = (d && d.quarters) || [], msg = '';
     if (!d) msg = '<div class="rt-empty">Загрузка…</div>';
-    else if (d.file_error) msg = '<div class="rt-empty rt-error">' + esc(d.file_error) + '</div>';
-    else if (!qs.length) msg = '<div class="rt-empty">В таблице нет кварталов</div>';
+    else if (d.file_error) msg = '<div class="rt-empty rt-error">' + esc(d.file_error) +
+        (d.no_data && d.can_edit ? '<br><span class="rt-meta">Загрузите файл .xlsx или создайте рейтинг вручную: карандаш справа вверху.</span>' : '') + '</div>';
+    else if (!qs.length) msg = '<div class="rt-empty">В таблице нет кварталов' + (d.can_edit ? '. Добавьте квартал: карандаш справа вверху.' : '') + '</div>';
     if (msg) { box.innerHTML = msg; st.qsKey = ''; st.model = null; return; }
     var m = sliderModel();
     st.model = m;
@@ -2272,9 +2969,11 @@ function renderMeta(){
     if (!tools) return;
     if (!byId('ratingRefresh')) {  // справа в шапке: квадратные кнопки-значки, подпись — в title/aria-label
         tools.innerHTML = '<button type="button" class="rt-ibtn" id="ratingUploadOpen" hidden aria-label="Загрузить файл таблицы">' + ICON_UPLOAD + '</button>' +
+            '<button type="button" class="rt-ibtn" id="ratingExportOpen" hidden aria-label="Выгрузить в Excel" title="Выгрузить в Excel: выбрать, какие данные">' + ICON_DOWNLOAD + '</button>' +
             '<button type="button" class="rt-ibtn" id="ratingRefresh" aria-label="Обновить данные" title="Обновить: перечитать данные из базы, графики и таблицу">' + ICON_REFRESH + '</button>';
     }
-    var up = byId('ratingUploadOpen'), d = st.data;
+    var up = byId('ratingUploadOpen'), d = st.data, ex = byId('ratingExportOpen');
+    if (ex) ex.hidden = !(d && !d.file_error);  // выгрузка — всем, когда данные есть
     if (!up) return;
     up.hidden = !(d && d.can_upload);  // загрузка и история загрузок — только admin
     up.title = 'Загрузить файл .xlsx и история загрузок' + (d && d.source_file ? '\nСейчас активна: ' + d.source_file : '');
@@ -2297,7 +2996,7 @@ function load(force){
             if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
             if (d.unchanged) {  // версия данных в БД та же: обновляем только служебные поля
                 if (st.data && d.version === st.version) {
-                    ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by'].forEach(function(k){
+                    ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data'].forEach(function(k){
                         if (k in d) st.data[k] = d[k]; else delete st.data[k];
                     });
                     renderMeta();
@@ -2341,34 +3040,81 @@ var CARD_TOOLS = [
     { box: 'ratingLoadTools', kind: 'load', name: 'количество текущих проектов ТБ' }
 ];
 function canEdit(){ var d = st.data; return !!(d && d.can_edit && !d.file_error); }
+/* рейтинг можно создать с нуля: правка доступна и когда данных ещё нет */
+function canEditRating(){ var d = st.data; return !!(d && d.can_edit && (!d.file_error || d.no_data)); }
 function renderCardTools(){
     CARD_TOOLS.forEach(function(c){
         var t = byId(c.box);
         if (!t) return;
         if (!t.firstChild) t.innerHTML =
-            '<button type="button" class="rt-ibtn rt-export" data-export="' + c.kind + '" title="Выгрузить в Excel" aria-label="Выгрузить ' + c.name + ' в Excel">' + ICON_DOWNLOAD + '</button>' +
             '<button type="button" class="rt-ibtn rt-edit-open" data-edit="' + c.kind + '" hidden title="Изменить данные графика" aria-label="Изменить данные: ' + c.name + '">' + ICON_EDIT + '</button>';
         var e = t.querySelector('.rt-edit-open');
-        if (e) e.hidden = !canEdit() || (c.kind === 'load' && !!(st.data.load && st.data.load.error));
+        if (e) e.hidden = c.kind === 'scores' ? !canEditRating() : (!canEdit() || !!(st.data.load && st.data.load.error));
     });
     syncProjEditTools();
 }
-function exportKind(kind, btn){
-    if (!btn || btn.disabled) return;
-    btn.disabled = true; btn.classList.add('busy');
-    fetch('/api/plugins/rating/export/' + kind, { credentials: 'same-origin', cache: 'no-store' })
+var EXPORT_PARTS = [
+    { key: 'scores', label: 'Рейтинг ТБ', hint: 'итоговые баллы банков по кварталам' },
+    { key: 'staff', label: 'Штатная численность', hint: 'численность сотрудников ТБ по кварталам' },
+    { key: 'load', label: 'Количество текущих проектов ТБ', hint: 'нагрузка и загрузка нормативная' },
+    { key: 'projects', label: 'Таблица текущих проектов', hint: 'все проекты и баллы' }
+];
+function exportModal(){ return byId('ratingExportModal'); }
+function openExport(){
+    var p = panel();
+    if (!p || exportModal() || !st.data || st.data.file_error) return;
+    var d = st.data, ov = document.createElement('div');
+    ov.id = 'ratingExportModal';
+    ov.className = 'rt-modal';
+    ov.innerHTML = '<div class="rt-modal-box" role="dialog" aria-modal="true" aria-labelledby="ratingExportTitle">' +
+        '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingExportTitle">Выгрузка в Excel</div>' +
+        '<button type="button" class="rt-modal-x" id="ratingExportClose" aria-label="Закрыть">×</button></div>' +
+        '<div class="rt-admin-hint">Выберите, какие данные выгрузить. Каждый элемент — отдельный лист одной книги.</div>' +
+        '<div class="rt-parts">' + EXPORT_PARTS.map(function(x){
+            var off = (x.key === 'load' && !(d.load && (d.load.rows || []).length)) ||
+                      (x.key === 'projects' && !(d.projects && (d.projects.rows || []).length));
+            return '<label class="rt-part' + (off ? ' off' : '') + '"><input type="checkbox" class="rt-exp-cb" value="' + x.key + '"' + (off ? ' disabled' : ' checked') + '>' +
+                '<span>' + esc(x.label) + '<span class="rt-meta">' + esc(off ? 'нет данных' : x.hint) + '</span></span></label>';
+        }).join('') + '</div>' +
+        '<div class="rt-upload-status" id="ratingExportStatus" aria-live="polite"></div>' +
+        '<div class="rt-parts-foot"><button type="button" class="btn" id="ratingExportCancel">Отмена</button>' +
+        '<button type="button" class="btn btn-primary" id="ratingExportGo">Выгрузить</button></div></div>';
+    p.appendChild(ov);
+    var go = byId('ratingExportGo'); if (go) go.focus();
+}
+function closeExport(){
+    var m = exportModal();
+    if (!m || st.exporting) return;
+    m.parentNode.removeChild(m);
+    var b = byId('ratingExportOpen'); if (b) b.focus();
+}
+function runExport(){
+    var m = exportModal(), btn = byId('ratingExportGo'), s = byId('ratingExportStatus');
+    if (!m || st.exporting) return;
+    var parts = Array.prototype.filter.call(m.querySelectorAll('.rt-exp-cb'), function(c){ return c.checked && !c.disabled; })
+        .map(function(c){ return c.value; });
+    if (!parts.length) { if (s) { s.textContent = '❌ Выберите хотя бы один элемент'; s.classList.add('err'); } return; }
+    st.exporting = true;
+    if (btn) btn.disabled = true;
+    if (s) { s.textContent = 'Формирование файла…'; s.classList.remove('err'); }
+    fetch('/api/plugins/rating/export?parts=' + encodeURIComponent(parts.join(',')), { credentials: 'same-origin', cache: 'no-store' })
         .then(function(r){
             if (!r.ok) return r.json().catch(function(){ return {}; }).then(function(j){ throw new Error(j.error || ('HTTP ' + r.status)); });
-            var cd = r.headers.get('Content-Disposition') || '', m = /filename\*=UTF-8''([^;]+)/i.exec(cd), m2 = /filename="?([^";]+)"?/i.exec(cd);
-            var name = m ? decodeURIComponent(m[1]) : (m2 ? m2[1] : kind + '.xlsx');
+            var cd = r.headers.get('Content-Disposition') || '', mm = /filename\*=UTF-8''([^;]+)/i.exec(cd), m2 = /filename="?([^";]+)"?/i.exec(cd);
+            var name = mm ? decodeURIComponent(mm[1]) : (m2 ? m2[1] : 'rating.xlsx');
             return r.blob().then(function(b){
                 var a = document.createElement('a'), url = URL.createObjectURL(b);
                 a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
                 setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+                st.exporting = false;
+                closeExport();
             });
         })
-        .catch(function(e){ if (window.trkNotify) window.trkNotify('❌ Выгрузка: ' + (e.message || e), 'error'); })
-        .then(function(){ btn.disabled = false; btn.classList.remove('busy'); });
+        .catch(function(e){
+            st.exporting = false;
+            if (btn) btn.disabled = false;
+            if (s) { s.textContent = '❌ ' + (e.message || e); s.classList.add('err'); }
+        });
 }
 
 /* ---- окно правки чисел графика (admin): рейтинг — баллы банков по кварталам, загрузка — показатели ТБ ---- */
@@ -2384,6 +3130,7 @@ function editInput(attrs, val, label){
 }
 function openEdit(kind){
     var p = panel(), d = st.data;
+    if (kind === 'scores') { openRatingEdit(); return; }
     if (!p || editModal() || !canEdit()) return;
     var head, body, title, hint;
     if (kind === 'scores') {
@@ -2424,8 +3171,241 @@ function openEdit(kind){
     var first = ov.querySelector('.re-inp');
     if (first) first.focus();
 }
+/* ---- окно правки рейтинга (admin): кварталы, численность ТБ по кварталам, итоговые баллы ----
+   Итог = сумма баллов ТБ за квартал в «Таблице текущих проектов» × 1/EXP(численность / максимум численности
+   за квартал). «Пересчитать по формуле» заполняет итоги, вручную их можно поправить. Баллы — 3 знака. */
+var SEASONS = ['зима', 'весна', 'лето', 'осень'];
+function normQ(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase().replace(/ё/g, 'е'); }
+function num3(v){ return isNum(v) ? fmt(v).replace(/[\s\u00a0\u202f]/g, '') : ''; }
+function staffStr(v){ return isNum(v) ? String(+v.toFixed(6)).replace('.', ',') : ''; }
+function nextQuarter(name){
+    var m = /^\s*(\S+)\s+(\d{4})\s*$/.exec(name || ''), k = m ? SEASONS.indexOf(m[1].toLowerCase()) : -1;
+    if (k < 0) return '';
+    var y = +m[2] + (k === 3 ? 1 : 0), s = SEASONS[(k + 1) % 4];
+    return s.charAt(0).toUpperCase() + s.slice(1) + ' ' + y;
+}
+function rtEdCoef(ci){  // пересчитать строку коэффициентов квартала ci в окне правки
+    var ed = st.ed, c = ed && ed.cols[ci];
+    if (!c) return;
+    var co = coefOf(rtStaffNums(c), ed.banks);
+    Array.prototype.forEach.call(document.querySelectorAll('#reCoef td.re-coef[data-ci="' + ci + '"]'), function(td){
+        var v = co[td.getAttribute('data-bank')];
+        td.textContent = isNum(v) ? v.toFixed(9).replace('.', ',') : '—';
+    });
+}
+function coefOf(staff, banks){  // {банк: численность} -> {банк: 1/EXP(n / MAX)}
+    var mx = 0, out = dict();
+    banks.forEach(function(b){ var v = staff[b]; if (isNum(v) && v > mx) mx = v; });
+    if (mx <= 0) return out;
+    banks.forEach(function(b){ var v = staff[b]; if (isNum(v)) out[b] = 1 / Math.exp(v / mx); });
+    return out;
+}
+function rtEdModel(){
+    var d = st.data, banks = (d.banks || []).slice(), rows = d.rows || [];
+    var cols = (d.no_data ? [] : (d.quarters || [])).map(function(q, qi){
+        var c = { name: q, orig: q, scores: dict(), exact: dict(), staff: dict() };
+        banks.forEach(function(b){
+            var r = rows.filter(function(x){ return x.bank === b; })[0], v = r ? r.values[qi] : null;
+            c.scores[b] = num3(v); c.exact[b] = isNum(v) ? v : null;
+            var sv = ((d.staff || {})[q] || {})[b];
+            c.staff[b] = staffStr(sv);
+        });
+        return c;
+    });
+    return { banks: banks, cols: cols, snap: '' };
+}
+function rtEdSnap(ed){ return JSON.stringify(ed.cols.map(function(c){ return [c.name, c.scores, c.staff]; })); }
+function openRatingEdit(){
+    var p = panel();
+    if (!p || editModal() || !canEditRating()) return;
+    var ed = rtEdModel();
+    ed.snap = rtEdSnap(ed);
+    rtEdPrep(ed);
+    st.ed = ed;
+    var ov = document.createElement('div');
+    ov.id = 'ratingEditModal';
+    ov.className = 'rt-modal';
+    ov.setAttribute('data-kind', 'scores');
+    ov.innerHTML = '<div class="rt-modal-box re-box" role="dialog" aria-modal="true" aria-labelledby="ratingEditTitle">' +
+        '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingEditTitle">Изменить данные: рейтинг ТБ</div>' +
+        '<button type="button" class="rt-modal-x" id="ratingEditClose" aria-label="Закрыть">×</button></div>' +
+        '<div class="rt-admin-hint">Рейтинг ТБ за квартал = сумма баллов ТБ за квартал в таблице текущих проектов × штатный коэффициент ' +
+        '1/EXP(численность ТБ / наибольшая численность среди ТБ за квартал). «Пересчитать по формуле» заполняет итоговый рейтинг; ' +
+        'итог можно поправить вручную. Новый квартал получает численность последнего квартала.</div>' +
+        '<div class="re-bar"><button type="button" class="btn" id="reAddQ">+ Добавить квартал</button>' +
+        '<button type="button" class="btn" id="reCalc" title="Заполнить итоговый рейтинг по формуле для всех кварталов">Пересчитать по формуле</button>' +
+        '<span class="re-sp"></span></div>' +
+        '<div class="re-scroll" id="reScroll"></div>' +
+        '<div class="rt-upload-status" id="ratingEditStatus" aria-live="polite"></div>' +
+        '<div class="re-foot"><button type="button" class="btn" id="ratingEditCancel">Отмена</button>' +
+        '<button type="button" class="btn btn-primary" id="ratingEditSave">Сохранить</button></div></div>';
+    p.appendChild(ov);
+    rtEdRender();
+    var first = ov.querySelector('.re-inp, .re-qname') || byId('reAddQ');
+    if (first) first.focus();
+}
+function rtEdRender(){
+    var ed = st.ed, box = byId('reScroll');
+    if (!ed || !box) return;
+    if (!ed.cols.length) { box.innerHTML = '<div class="rt-empty">Кварталов пока нет. Нажмите «+ Добавить квартал».</div>'; return; }
+    var pts = (st.data && st.data.points) || {};
+    var qhead = '<tr><th class="re-bank">Банк</th>' + ed.cols.map(function(c, ci){
+        return '<th><div class="re-qh"><input type="text" class="re-qname' + (c.name !== c.orig ? ' changed' : '') + '" data-ci="' + ci + '" value="' + esc(c.name) +
+            '" maxlength="40" aria-label="Название квартала"><button type="button" class="re-qdel" data-ci="' + ci + '" title="Удалить квартал" aria-label="Удалить квартал ' + esc(c.name) + '">×</button></div></th>';
+    }).join('') + '</tr>';
+    var lhead = '<tr><th class="re-bank">Банк</th>' + ed.cols.map(function(c){ return '<th><span class="re-qlab" title="' + esc(c.name) + '">' + esc(c.name) + '</span></th>'; }).join('') + '</tr>';
+    var scoreRows = ed.banks.map(function(b){
+        return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
+            var pq = pts[normQ(c.name)], sum = pq && pq.banks ? pq.banks[b] : null;
+            var co = coefOf(rtStaffNums(c), ed.banks)[b];
+            var tip = 'Сумма баллов: ' + (isNum(sum) ? String(+sum.toFixed(6)).replace('.', ',') : 'нет проектов') +
+                      (isNum(co) ? ' × коэффициент ' + co.toFixed(9).replace('.', ',') : '');
+            return '<td><input type="text" inputmode="decimal" class="re-inp' + (c.scores[b] !== c.origScore(b) ? ' changed' : '') + '" data-ci="' + ci + '" data-bank="' + esc(b) +
+                '" data-f="score" value="' + esc(c.scores[b]) + '" title="' + esc(tip) + '" aria-label="' + esc(b + ', ' + c.name + ', рейтинг') + '"></td>';
+        }).join('') + '</tr>';
+    }).join('');
+    var staffRows = ed.banks.map(function(b){
+        return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
+            return '<td><input type="text" inputmode="decimal" class="re-inp' + (c.staff[b] !== c.origStaff(b) ? ' changed' : '') + '" data-ci="' + ci + '" data-bank="' + esc(b) +
+                '" data-f="staff" value="' + esc(c.staff[b]) + '" aria-label="' + esc(b + ', ' + c.name + ', численность') + '"></td>';
+        }).join('') + '</tr>';
+    }).join('');
+    var coefRows = ed.banks.map(function(b){
+        return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
+            return '<td class="re-coef" data-ci="' + ci + '" data-bank="' + esc(b) + '"></td>';
+        }).join('') + '</tr>';
+    }).join('');
+    box.innerHTML = '<div class="re-sec">Итоговый рейтинг (баллы, 3 знака)</div>' +
+        '<table class="re-table" id="reScores"><thead>' + qhead + '</thead><tbody>' + scoreRows + '</tbody></table>' +
+        '<div class="re-sec">Численность сотрудников ТБ</div>' +
+        '<table class="re-table" id="reStaff"><thead>' + lhead + '</thead><tbody>' + staffRows + '</tbody></table>' +
+        '<div class="re-sec">Корректировка на численность (1/EXP(численность / максимум за квартал))</div>' +
+        '<table class="re-table" id="reCoef"><thead>' + lhead + '</thead><tbody>' + coefRows + '</tbody></table>';
+    ed.cols.forEach(function(c, ci){ rtEdCoef(ci); });
+    rtEdValidate(false);
+}
+function rtStaffNums(c){
+    var o = dict();
+    Object.keys(c.staff).forEach(function(b){ var v = parseNum(c.staff[b]); o[b] = isFinite(v) ? v : null; });
+    return o;
+}
+function rtEdPrep(ed){  // исходные значения для подсветки изменённых ячеек
+    var d = st.data, orig = dict();
+    rtEdModel().cols.forEach(function(c){ orig[c.orig] = c; });
+    ed.cols.forEach(function(c){
+        var o = c.orig != null ? orig[c.orig] : null;
+        c.origScore = function(b){ return o ? o.scores[b] : ''; };
+        c.origStaff = function(b){ return o ? o.staff[b] : null; };
+    });
+    void d;
+}
+function rtEdValidate(focus){
+    var m = editModal(), bad = null, seen = dict();
+    if (!m) return null;
+    m.querySelectorAll('.re-qname').forEach(function(inp){
+        var n = normQ(inp.value), b = !n || seen[n];
+        seen[n] = true;
+        inp.classList.toggle('bad', !!b);
+        if (b && !bad) bad = inp;
+    });
+    m.querySelectorAll('#reScroll .re-inp').forEach(function(inp){
+        var v = parseNum(inp.value), b = (v !== null && !isFinite(v)) || (inp.getAttribute('data-f') === 'staff' && v !== null && v < 0);
+        inp.classList.toggle('bad', !!b);
+        if (b && !bad) bad = inp;
+    });
+    if (bad && focus) bad.focus();
+    return bad;
+}
+function rtEdInput(inp){
+    var ed = st.ed, c = ed && ed.cols[+inp.getAttribute('data-ci')];
+    if (!c) return;
+    if (inp.classList.contains('re-qname')) {
+        c.name = inp.value;
+        inp.classList.toggle('changed', c.name !== c.orig);
+        Array.prototype.forEach.call(document.querySelectorAll('#reStaff thead th:nth-child(' + (+inp.getAttribute('data-ci') + 2) + ') .re-qlab, #reCoef thead th:nth-child(' + (+inp.getAttribute('data-ci') + 2) + ') .re-qlab'), function(lab){
+            lab.textContent = c.name; lab.title = c.name; });
+    } else {
+        var b = inp.getAttribute('data-bank');
+        if (inp.getAttribute('data-f') === 'score') { c.scores[b] = inp.value; c.exact[b] = null; inp.classList.toggle('changed', inp.value !== c.origScore(b)); }
+        else { c.staff[b] = inp.value; inp.classList.toggle('changed', inp.value !== c.origStaff(b)); rtEdCoef(+inp.getAttribute('data-ci')); }
+    }
+    rtEdValidate(false);
+}
+function rtEdAdd(){
+    var ed = st.ed;
+    if (!ed) return;
+    var src = ed.cols[0], d = st.data, c = { name: nextQuarter(src ? src.name : ''), orig: null, scores: dict(), exact: dict(), staff: dict() };
+    ed.banks.forEach(function(b){
+        c.scores[b] = ''; c.exact[b] = null;
+        c.staff[b] = src ? src.staff[b] : staffStr((d.default_staff || {})[b]);
+    });
+    ed.cols.unshift(c);
+    rtEdPrep(ed);
+    rtEdRender();
+    var q = document.querySelector('#reScores .re-qname');
+    if (q) { q.focus(); q.select(); }
+}
+function rtEdDel(ci){
+    var ed = st.ed, c = ed && ed.cols[ci];
+    if (!c) return;
+    if (c.orig != null && !window.confirm('Удалить квартал «' + c.name + '» вместе с рейтингом и численностью? Изменение применится после «Сохранить».')) return;
+    ed.cols.splice(ci, 1);
+    rtEdRender();
+}
+function rtEdCalc(){
+    var ed = st.ed, pts = (st.data && st.data.points) || {}, none = [], nostaff = [];
+    if (!ed || !ed.cols.length) return;
+    if (rtEdValidate(true)) { setEditStatus('❌ Сначала исправьте выделенные ячейки', true); return; }
+    ed.cols.forEach(function(c){
+        var pq = pts[normQ(c.name)], co = coefOf(rtStaffNums(c), ed.banks);
+        if (!pq) none.push(c.name);
+        ed.banks.forEach(function(b){
+            var sum = pq && pq.banks && isNum(pq.banks[b]) ? pq.banks[b] : 0;
+            if (!isNum(co[b])) { nostaff.push(c.name + ' ' + b); return; }
+            var v = sum * co[b];
+            c.exact[b] = v; c.scores[b] = num3(v);
+        });
+    });
+    rtEdRender();
+    var msg = '✅ Рейтинг пересчитан по формуле. Проверьте и нажмите «Сохранить».';
+    if (none.length) msg += ' Нет проектов в таблице за: ' + none.join(', ') + ' (рейтинг 0).';
+    if (nostaff.length) msg += ' Не указана численность: ' + nostaff.slice(0, 6).join(', ') + (nostaff.length > 6 ? '…' : '') + ' (ячейки не изменены).';
+    if (st.data && st.data.points_error) msg += ' ' + st.data.points_error + '.';
+    setEditStatus(msg, !!(none.length || nostaff.length || (st.data && st.data.points_error)));
+}
+function rtEdSave(){
+    var ed = st.ed;
+    if (!ed || st.editSaving) return;
+    if (rtEdValidate(true)) { setEditStatus('❌ Проверьте выделенные ячейки: нужны число (численность — не меньше нуля) и непустое неповторяющееся название квартала', true); return; }
+    if (rtEdSnap(ed) === ed.snap) { closeEdit(false); return; }
+    var body = {
+        version: st.version, banks: ed.banks,
+        quarters: ed.cols.map(function(c){ return c.name.replace(/\s+/g, ' ').trim(); }),
+        scores: ed.banks.map(function(b){ return ed.cols.map(function(c){
+            return isNum(c.exact[b]) && c.scores[b] === num3(c.exact[b]) ? c.exact[b] : parseNum(c.scores[b]); }); }),
+        staff: ed.banks.map(function(b){ return ed.cols.map(function(c){ return parseNum(c.staff[b]); }); })
+    };
+    st.editSaving = true;
+    var sb = byId('ratingEditSave'); if (sb) sb.disabled = true;
+    setEditStatus('Сохранение…', false);
+    window.trkApiJson('/api/plugins/rating/edit/rating', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), label: 'Сохранение рейтинга' })
+        .then(function(r){
+            if (!r.success) throw new Error(r.error || 'Ошибка');
+            st.editSaving = false;
+            closeEdit(false);
+            if (window.trkNotify) window.trkNotify('✅ Сохранено изменений: ' + r.changes, 'success');
+            load(true);
+        })
+        .catch(function(e){
+            st.editSaving = false;
+            var b2 = byId('ratingEditSave'); if (b2) b2.disabled = false;
+            setEditStatus('❌ ' + (e && e.message || e), true);
+        });
+}
 function editDirty(){
     var m = editModal();
+    if (m && m.getAttribute('data-kind') === 'scores') return !!(st.ed && rtEdSnap(st.ed) !== st.ed.snap);
     return !!(m && Array.prototype.some.call(m.querySelectorAll('.re-inp'), function(i){ return i.value !== i.getAttribute('data-orig'); }));
 }
 function closeEdit(ask){
@@ -2459,6 +3439,7 @@ function onEditInput(inp){
 function saveEdit(){
     var m = editModal();
     if (!m || st.editSaving) return;
+    if (m.getAttribute('data-kind') === 'scores') { rtEdSave(); return; }
     var kind = m.getAttribute('data-kind'), cells = [], bad = null;
     m.querySelectorAll('.re-inp').forEach(function(inp){
         onEditInput(inp);
@@ -2554,14 +3535,20 @@ function saveProjEdit(){
 document.addEventListener('input', function(e){
     var t = e.target;
     if (!t || !t.classList) return;
+    if (t.closest && t.closest('#reScroll')) { rtEdInput(t); return; }
     if (t.classList.contains('re-inp')) { onEditInput(t); return; }
     if (t.classList.contains('rp-inp')) onProjInput(t);
 });
 document.addEventListener('click', function(e){
     var t = e.target;
     if (!t || !t.closest) return;
-    var ex = t.closest('#panel-rating [data-export]');
-    if (ex) { exportKind(ex.getAttribute('data-export'), ex); return; }
+    if (t.closest('#ratingExportOpen')) { openExport(); return; }
+    if (t.closest('#ratingExportGo')) { runExport(); return; }
+    if (t.closest('#ratingExportClose') || t.closest('#ratingExportCancel') || t.id === 'ratingExportModal') { closeExport(); return; }
+    if (t.closest('#reAddQ')) { rtEdAdd(); return; }
+    if (t.closest('#reCalc')) { rtEdCalc(); return; }
+    var qd = t.closest('#reScroll .re-qdel');
+    if (qd) { rtEdDel(+qd.getAttribute('data-ci')); return; }
     var eo = t.closest('#panel-rating .rt-edit-open');
     if (eo) { openEdit(eo.getAttribute('data-edit')); return; }
     if (t.closest('#ratingEditSave')) { saveEdit(); return; }
@@ -2570,6 +3557,7 @@ document.addEventListener('click', function(e){
     if (t.closest('#rpEditSave')) { saveProjEdit(); return; }
 });
 document.addEventListener('keydown', function(e){
+    if (exportModal() && e.key === 'Escape') { e.preventDefault(); closeExport(); return; }
     if (!editModal()) return;
     if (e.key === 'Escape') { e.preventDefault(); closeEdit(true); return; }
     if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('re-inp')) { e.preventDefault(); saveEdit(); }
@@ -2593,7 +3581,8 @@ function openUpload(){
         '<input type="file" id="ratingFileInput" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>' +
         '<span class="rt-drop-icon">📄</span><span class="rt-drop-text">Перетащите файл .xlsx сюда</span>' +
         '<span class="rt-meta">или</span><span class="btn btn-primary">Выбрать файл на компьютере</span></label>' +
-        '<div class="rt-admin-hint">Нужен лист «Рейтинг QlikSense»; для графика проектов — лист «Вовлечённость и загрузка ТБ.ПР» (таблица с ячейки H15), для таблицы проектов — «Данные для расчета QlikSense». Размер до 10 МБ. Данные сохранятся в базе трекера и сразу станут видны всем, кто работает с этой базой; прежние данные заменяются.</div>' +
+        '<div class="rt-admin-hint">Загрузка из Excel нужна только при необходимости: основная работа с данными идёт в трекере. После выбора файла отметьте, какие элементы заменить: рейтинг — лист «Рейтинг QlikSense», график проектов — «Вовлечённость и загрузка ТБ.ПР» (таблица с H15), таблица проектов — «Данные для расчета рейтинга» или «Данные для расчета QlikSense», численность — «Штат». Неотмеченные элементы и правки в них не меняются. Размер до 10 МБ.</div>' +
+        '<div id="ratingUploadParts"></div>' +
         '<div class="rt-upload-status" id="ratingUploadStatus" aria-live="polite"></div>' +
         '<div class="rt-hist"><div class="rt-hist-title">История загрузок</div><div id="ratingHist" class="rt-hist-list"><div class="rt-meta">Загрузка…</div></div></div></div>';
     p.appendChild(ov);
@@ -2616,7 +3605,8 @@ function loadHistory(){
                 var who = it.source === 'import' ? 'импорт при запуске' : (it.username || '—');
                 return '<div class="rt-hist-row' + (it.active ? ' active' : '') + '">' +
                     '<div class="rt-hist-main"><div class="rt-hist-file" title="' + esc(it.file) + '">' + esc(it.file) + '</div>' +
-                    '<div class="rt-meta">' + esc(it.uploaded_at) + ' · ' + esc(who) + ' · ' + fmtSize(it.size) + '</div></div>' +
+                    '<div class="rt-meta">' + esc(it.uploaded_at) + ' · ' + esc(who) + ' · ' + fmtSize(it.size) + '</div>' +
+                    ((it.parts || []).length ? '<div class="rt-meta">Загружено: ' + esc(it.parts.join(', ')) + '</div>' : '') + '</div>' +
                     (it.active ? '<span class="rt-hist-badge">Активна</span>'
                                : '<button type="button" class="btn rt-hist-act" data-upload-id="' + it.id + '">Сделать активной</button>') +
                     '</div>';
@@ -2635,7 +3625,7 @@ function activateUpload(id, btn){
         .then(function(r){
             if (!r.success) throw new Error(r.error || 'Ошибка');
             setUploadStatus('', false);
-            if (window.trkNotify) window.trkNotify('✅ Активна загрузка «' + r.file + '»: банков ' + r.banks + ', кварталов ' + r.quarters, 'success');
+            if (window.trkNotify) window.trkNotify('✅ Активна загрузка «' + r.file + '»: ' + (r.parts || []).join(', '), 'success');
             load(true);
         })
         .catch(function(err){ setUploadStatus('❌ ' + (err && err.message || err), true); })
@@ -2643,6 +3633,7 @@ function activateUpload(id, btn){
 }
 function closeUpload(){
     if (st.uploading) return;
+    st.upFile = null;
     var m = uploadModal();
     if (m && m.parentNode) m.parentNode.removeChild(m);
     var b = byId('ratingUploadOpen');
@@ -2654,23 +3645,32 @@ function setUploadStatus(text, isErr){
     s.textContent = text || '';
     s.classList.toggle('err', !!isErr);
 }
-function uploadFile(file){
+function uploadFile(file){  // шаг 1: какие элементы есть в файле
     if (!file || st.uploading) return;
     if (!/\.(xlsx|xlsm)$/i.test(file.name || '')) { setUploadStatus('❌ Нужен файл .xlsx', true); return; }
     if (file.size > MAX_UPLOAD) { setUploadStatus('❌ Файл больше 10 МБ', true); return; }
     st.uploading = true;
-    var dz = byId('ratingDrop');
+    st.upFile = null;
+    var dz = byId('ratingDrop'), pb = byId('ratingUploadParts');
     if (dz) dz.classList.add('busy');
-    setUploadStatus('Загрузка «' + file.name + '»…', false);
+    if (pb) pb.innerHTML = '';
+    setUploadStatus('Чтение «' + file.name + '»…', false);
     var fd = new FormData();
     fd.append('file', file, file.name);
-    window.trkApiJson('/api/plugins/rating/upload', { method: 'POST', body: fd, label: 'Загрузка таблицы' })
+    window.trkApiJson('/api/plugins/rating/upload/inspect', { method: 'POST', body: fd, label: 'Чтение файла' })
         .then(function(r){
             if (!r.success) throw new Error(r.error || 'Ошибка');
             st.uploading = false;
-            if (window.trkNotify) window.trkNotify('✅ Файл «' + r.file + '» загружен: банков ' + r.banks + ', кварталов ' + r.quarters, 'success');
-            closeUpload();
-            load(true);
+            st.upFile = file;
+            setUploadStatus('', false);
+            var box = byId('ratingUploadParts');
+            if (!box) return;
+            box.innerHTML = '<div class="rt-hist-title">Что загрузить из «' + esc(r.file) + '»</div><div class="rt-parts">' + r.parts.map(function(x){
+                return '<label class="rt-part' + (x.ok ? '' : ' off') + '"><input type="checkbox" class="rt-up-cb" value="' + x.key + '"' + (x.ok ? ' checked' : ' disabled') + '>' +
+                    '<span>' + esc(x.label) + '<span class="rt-meta">' + esc(x.ok ? 'лист «' + x.sheet + '» · ' + x.summary : x.error) + '</span></span></label>';
+            }).join('') + '</div><div class="rt-parts-foot"><button type="button" class="btn" id="ratingUploadReset">Другой файл</button>' +
+                '<button type="button" class="btn btn-primary" id="ratingUploadGo">Загрузить выбранное</button></div>';
+            var go = byId('ratingUploadGo'); if (go) go.focus();
         })
         .catch(function(err){
             st.uploading = false;
@@ -2679,6 +3679,42 @@ function uploadFile(file){
         .then(function(){
             var d2 = byId('ratingDrop'); if (d2) d2.classList.remove('busy');
             var fi = byId('ratingFileInput'); if (fi) fi.value = '';
+        });
+}
+function uploadReset(){
+    st.upFile = null;
+    var box = byId('ratingUploadParts'); if (box) box.innerHTML = '';
+    setUploadStatus('', false);
+    var dz = byId('ratingDrop'); if (dz) dz.focus();
+}
+function uploadGo(){  // шаг 2: заменить отмеченные элементы
+    var file = st.upFile, box = byId('ratingUploadParts');
+    if (!file || !box || st.uploading) return;
+    var parts = Array.prototype.filter.call(box.querySelectorAll('.rt-up-cb'), function(c){ return c.checked && !c.disabled; })
+        .map(function(c){ return c.value; });
+    if (!parts.length) { setUploadStatus('❌ Отметьте хотя бы один элемент', true); return; }
+    var names = Array.prototype.filter.call(box.querySelectorAll('.rt-up-cb'), function(c){ return c.checked && !c.disabled; })
+        .map(function(c){ return c.parentNode.querySelector('span').firstChild.textContent; });
+    if (!window.confirm('Заменить данные: ' + names.join(', ') + '? Ручные правки в этих элементах будут заменены данными из файла.')) return;
+    st.uploading = true;
+    var go = byId('ratingUploadGo'); if (go) go.disabled = true;
+    setUploadStatus('Загрузка «' + file.name + '»…', false);
+    var fd = new FormData();
+    fd.append('file', file, file.name);
+    fd.append('parts', parts.join(','));
+    window.trkApiJson('/api/plugins/rating/upload', { method: 'POST', body: fd, label: 'Загрузка таблицы' })
+        .then(function(r){
+            if (!r.success) throw new Error(r.error || 'Ошибка');
+            st.uploading = false;
+            st.upFile = null;
+            if (window.trkNotify) window.trkNotify('✅ Файл «' + r.file + '» загружен: ' + (r.parts || []).join(', '), 'success');
+            closeUpload();
+            load(true);
+        })
+        .catch(function(err){
+            st.uploading = false;
+            var g2 = byId('ratingUploadGo'); if (g2) g2.disabled = false;
+            setUploadStatus('❌ ' + (err && err.message || err), true);
         });
 }
 function inDrop(t){ return !!(t && t.closest && t.closest('#ratingDrop')); }
@@ -2731,6 +3767,8 @@ document.addEventListener('click', function(e){
     if (e.target.closest('.tracker-tab[data-tab]')) { closePop(false); hideTip(); }
     if (e.target.closest('#ratingRefresh')) { refreshNow(); return; }
     if (e.target.closest('#ratingUploadOpen')) { openUpload(); return; }
+    if (e.target.closest('#ratingUploadGo')) { uploadGo(); return; }
+    if (e.target.closest('#ratingUploadReset')) { uploadReset(); return; }
     var ab = e.target.closest('.rt-hist-act');
     if (ab) { activateUpload(+ab.getAttribute('data-upload-id'), ab); return; }
     if (e.target.closest('#ratingUploadClose') || (e.target.id === 'ratingUploadModal')) { closeUpload(); return; }
