@@ -404,6 +404,10 @@ def run():
     if os.environ.get('TRACKER_NO_UPDATE'):
         say('Обновление пропущено (TRACKER_NO_UPDATE).')
         return
+    if (ROOT / '.git').exists():
+        # Рабочая копия разработчика: релиз с шары не должен перезаписать правки.
+        say('Обновление пропущено: это рабочая копия из git.')
+        return
     cfg = load_config()
     au = cfg.get('auto_update') or {}
     if au.get('enabled', True) is False:
