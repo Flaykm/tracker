@@ -11664,3 +11664,21 @@ body.dark .kp-ed-pop, [data-theme="dark"] .kp-ed-pop { background:var(--trk-card
 .kp-ed-msg { font-size:11px; min-height:14px; margin-top:6px; }
 .kp-ed-msg.err { color:#d33; }
 .kp-ed-act { display:flex; justify-content:flex-end; gap:6px; margin-top:4px; }
+
+/* v1.17: перевод в «Реализацию» и баллы банкам в окне проверки */
+.kp-rz-ov { position:fixed; inset:0; z-index:2100; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:12px; }
+.kp-rz { background:var(--trk-card-bg, #fff); color:var(--trk-text, inherit); border:1px solid var(--trk-card-border, #ddd); border-radius:12px; padding:14px 16px; width:min(640px, 100%); max-height:calc(100vh - 24px); overflow:auto; display:flex; flex-direction:column; gap:8px; box-shadow:0 12px 40px rgba(0,0,0,.35); }
+body.dark .kp-rz, [data-theme="dark"] .kp-rz { background:var(--trk-card-bg, #1f2328); }
+.kp-rz-h { font-weight:700; font-size:15px; }
+.kp-rz-note { font-size:12px; opacity:.8; }
+.kp-rz-sec { font-weight:600; font-size:13px; margin-top:4px; }
+.kp-rz-grid { grid-template-columns:repeat(4, 1fr); }
+.kp-rz-fields { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; }
+.kp-rz-fields label { display:flex; flex-direction:column; gap:2px; font-size:12px; }
+.kp-rz-fields input, .kp-rz-fields select { width:100%; box-sizing:border-box; }
+.kp-rz label.need span { color:#dc2626; font-weight:600; }
+.kp-rz-req { color:#dc2626; }
+.tsum-pts-grid { grid-template-columns:repeat(4, minmax(70px, 1fr)); max-width:420px; }
+.tsum-pts-grid input { width:100%; box-sizing:border-box; }
+.tsum-pts-act { display:flex; align-items:center; gap:8px; margin-top:6px; }
+@media (max-width: 700px) { .kp-rz-fields { grid-template-columns:1fr; } .kp-rz-grid { grid-template-columns:repeat(3, 1fr); } }

@@ -1093,18 +1093,17 @@ var KP_COLS = [
       vals: function(t) { return [(t.curator && t.curator !== 'нет') ? kpFlat(t.curator) : 'не указан']; },
       sort: function(t) { return (t.curator && t.curator !== 'нет') ? kpStrKey(t.curator) : [2, 0]; },
       cell: function(t) { return '<td class="kp-cur">' + ((t.curator && t.curator !== 'нет') ? escapeHtml(String(t.curator).replace(/ (?=[А-ЯЁA-Z]\.)/g, '\u00a0')) : '<span class="kp-warn">не указан</span>') + '</td>'; } },
-    { id: 'status', label: 'Статус',
-      vals: function(t) { var sv = t.status || 'active'; return [KP_ST[sv] || sv]; },
-      sort: function(t) { return [0, KP_ST_RANK[t.status || 'active'] || 9]; },
-      cell: function(t) { var sv = t.status || 'active'; return '<td class="kp-status"><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(KP_ST[sv] || sv) + '</span></td>'; } },
     /* «Статус АП» — этап из файла карты (tasks.map_status), по нему считается нагрузка ТБ; выбор — только из статусов файла */
+    /* v1.17: единственный столбец статуса. Значение — «Статус АП»; цвет плашки и статус трекера (календарь, статистика)
+       следуют за ним. У проверок без «Статуса АП» показывается статус трекера. */
     { id: 'mapst', label: 'Статус АП',
-      vals: function(t) { var m = kpFlat(t.map_status); return m ? [m] : []; },
-      sort: function(t) { return [t.map_status ? 0 : 2, kpMapStRank(t.map_status)]; },
+      vals: function(t) { var m = kpFlat(t.map_status); if (m) return [m]; var sv = t.status || 'active'; return [(KP_ST[sv] || sv) + ' (без статуса АП)']; },
+      sort: function(t) { return t.map_status ? [0, kpMapStRank(t.map_status)] : [1, KP_ST_RANK[t.status || 'active'] || 9]; },
       cell: function(t) {
-          var m = String(t.map_status || '').trim(), ed = hasPerm('action.task.edit');
+          var m = String(t.map_status || '').trim(), ed = hasPerm('action.task.edit'), sv = t.status || 'active';
           var k = TRK_LOAD_K[m.toLowerCase()];
-          var inner = m ? '<span class="kp-mapst" title="' + escapeHtml(m + (k ? ' — коэффициент нагрузки ' + String(k).replace('.', ',') : ' — в нагрузке ТБ не учитывается')) + '">' + escapeHtml(m) + '</span>' : kpMuted();
+          var inner = m ? '<span class="task-card-badge status-' + escapeHtml(sv) + ' kp-mapst" title="' + escapeHtml(m + (k ? ' — коэффициент нагрузки ' + String(k).replace('.', ',') : ' — в нагрузке ТБ не учитывается') + ' · статус трекера: ' + (KP_ST[sv] || sv)) + '">' + escapeHtml(m) + '</span>'
+              : '<span class="task-card-badge status-' + escapeHtml(sv) + '" title="«Статус АП» не задан, показан статус трекера">' + escapeHtml(KP_ST[sv] || sv) + '</span>';
           return '<td class="kp-mapst-td">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП»">' + inner + '</button>' : inner) + '</td>';
       } },
     { id: 'term', label: 'Срок',
@@ -1510,7 +1509,7 @@ function kpEdSave(t, body, el) {
     apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), label: 'Сохранение' })
         .then(function(r) {
             if (!r || !r.success) throw new Error((r && r.error) || 'Не удалось сохранить');
-            (state.tasks || []).forEach(function(x) { if (x.id === t.id) { x.map_status = r.map_status; x.map_scores_json = r.map_scores_json; } });
+            kpApplyMapResp(t.id, r);
             kpEdClose(); kpRerender();
             if (r.changed) notify('✅ Сохранено', 'success');
         })
@@ -1518,6 +1517,123 @@ function kpEdSave(t, body, el) {
             Array.prototype.forEach.call(btns, function(b) { b.disabled = false; });
             if (msg) { msg.textContent = '❌ ' + ((e && e.message) || 'Ошибка'); msg.className = 'kp-ed-msg err'; }
         });
+}
+/* ---- v1.17: «Статус АП» -> «Реализация»: баллы банкам и поля «Таблицы текущих проектов» ---- */
+var KP_NEEDS_POINTS = ['реализация', 'завершено'];
+function kpApplyMapResp(id, r) {
+    (state.tasks || []).forEach(function(x) {
+        if (x.id !== id) return;
+        ['status', 'map_status', 'map_scores_json', 'map_points_json', 'map_project_json'].forEach(function(k) { if (r[k] !== undefined) x[k] = r[k]; });
+    });
+    if (window.trkRatingReload) try { window.trkRatingReload(); } catch (e) {}
+}
+function kpPoints(t) { try { var o = JSON.parse((t && t.map_points_json) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; } }
+function kpNum(v) { return String(v).replace('.', ','); }
+function kpSetMapStatus(t, v, el) {
+    if (KP_NEEDS_POINTS.indexOf(String(v).trim().toLowerCase()) < 0) { kpEdSave(t, { map_status: v }, el); return; }
+    apiJson('/api/tracker/map/realize_info?id=' + encodeURIComponent(t.id), { label: 'Проверка данных' })
+        .then(function(d) {
+            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка');
+            if (!d.need.banks.length && !d.need.fields.length) { kpEdSave(t, { map_status: v }, el); return; }
+            kpEdClose();
+            kpRealizeOpen(t, v, d);
+        })
+        .catch(function(e) { var m = el && el.querySelector('.kp-ed-msg'); if (m) { m.textContent = '❌ ' + ((e && e.message) || 'Ошибка'); m.className = 'kp-ed-msg err'; } });
+}
+function kpRealizeClose() { var m = $('kpRealizeModal'); if (m) m.remove(); }
+function kpRealizeOpen(t, status, d) {
+    kpRealizeClose();
+    var banks = d.banks || [], pts = d.points || {}, pj = d.project || {}, needB = d.need.banks || [], needF = d.need.fields || [];
+    var pjn = {}; Object.keys(pj).forEach(function(k) { pjn[k.trim().toLowerCase()] = pj[k]; });
+    var ov = document.createElement('div');
+    ov.id = 'kpRealizeModal'; ov.className = 'kp-rz-ov';
+    var h = '<div class="kp-rz" role="dialog" aria-modal="true" aria-labelledby="kpRzTitle">'
+        + '<div class="kp-rz-h" id="kpRzTitle">Перевод в «' + escapeHtml(status) + '»</div>'
+        + '<div class="kp-ed-sub">' + escapeHtml(String(t.name || '').slice(0, 140)) + '</div>'
+        + '<div class="kp-rz-note">Проверка попадёт в «Таблицу текущих проектов» раздела «Рейтинг и загрузка ТБ». Довнесите недостающие данные.</div>';
+    h += '<div class="kp-rz-sec">Баллы банкам проверки</div>';
+    if (!banks.length) h += '<div class="kp-ed-msg err">У проверки нет ни одного банка: укажите руководителя или участников в карточке проверки.</div>';
+    else h += '<div class="kp-ed-grid kp-rz-grid">' + banks.map(function(b) {
+        var v = typeof pts[b] === 'number' ? kpNum(pts[b]) : '';
+        return '<label' + (needB.indexOf(b) >= 0 ? ' class="need"' : '') + '><span>' + escapeHtml(b) + '</span><input type="text" inputmode="decimal" data-pb="' + escapeHtml(b) + '" value="' + escapeHtml(v) + '" placeholder="балл"></label>';
+    }).join('') + '</div>';
+    h += '<div class="kp-rz-sec">Поля «Таблицы текущих проектов»</div><div class="kp-rz-fields">' + (d.fields || []).map(function(f, i) {
+        var cur = pjn[f.name.trim().toLowerCase()]; cur = (cur === undefined || cur === null) ? '' : String(cur);
+        var lab = escapeHtml(f.name) + (f.required ? ' <b class="kp-rz-req">*</b>' : '');
+        var ctl;
+        if (f.options && f.options.length) {
+            ctl = '<select data-pf="' + escapeHtml(f.name) + '"><option value="">—</option>' + f.options.map(function(o) { return '<option' + (String(o) === cur ? ' selected' : '') + '>' + escapeHtml(o) + '</option>'; }).join('') + '</select>';
+        } else ctl = '<input type="text"' + (f.numeric ? ' inputmode="decimal"' : '') + ' data-pf="' + escapeHtml(f.name) + '" value="' + escapeHtml(cur) + '">';
+        return '<label class="' + (needF.indexOf(f.name) >= 0 ? 'need' : '') + '"><span>' + lab + '</span>' + ctl + '</label>';
+    }).join('') + '</div>'
+        + '<div class="kp-ed-msg"></div><div class="kp-ed-act"><button type="button" class="kp-tbtn" data-rz="cancel">Отмена</button><button type="button" class="kp-tbtn kp-ed-ok" data-rz="save">Сохранить и перевести</button></div></div>';
+    ov.innerHTML = h;
+    document.body.appendChild(ov);
+    var msg = ov.querySelector('.kp-ed-msg');
+    function save() {
+        var points = {}, project = {}, bad = '';
+        Array.prototype.forEach.call(ov.querySelectorAll('input[data-pb]'), function(i) {
+            var raw = i.value.trim().replace(',', '.').replace(/\s/g, ''); i.classList.remove('bad');
+            if (!raw) return;
+            var n = Number(raw); if (!isFinite(n)) { i.classList.add('bad'); bad = bad || (i.getAttribute('data-pb') + ': нужно число'); return; }
+            points[i.getAttribute('data-pb')] = n;
+        });
+        Array.prototype.forEach.call(ov.querySelectorAll('[data-pf]'), function(i) { project[i.getAttribute('data-pf')] = i.value.trim(); });
+        if (bad) { msg.textContent = '❌ ' + bad; msg.className = 'kp-ed-msg err'; return; }
+        msg.textContent = 'Сохраняю…'; msg.className = 'kp-ed-msg';
+        apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, label: 'Сохранение',
+            body: JSON.stringify({ id: t.id, map_status: status, points: points, project: project }) })
+            .then(function(r) {
+                if (!r || !r.success) throw new Error((r && r.error) || 'Не удалось сохранить');
+                kpApplyMapResp(t.id, r); kpRealizeClose(); kpRerender();
+                notify('✅ Проверка переведена в «' + status + '» и добавлена в таблицу текущих проектов', 'success');
+            })
+            .catch(function(e) { msg.textContent = '❌ ' + ((e && e.message) || 'Ошибка').replace(/^HTTP \d+ — /, ''); msg.className = 'kp-ed-msg err'; });
+    }
+    ov.addEventListener('click', function(e) {
+        if (e.target === ov) { kpRealizeClose(); return; }
+        var b = e.target.closest && e.target.closest('[data-rz]'); if (!b) return;
+        if (b.getAttribute('data-rz') === 'save') save(); else kpRealizeClose();
+    });
+    ov.addEventListener('keydown', function(e) { if (e.key === 'Escape') kpRealizeClose(); });
+    var f = ov.querySelector('label.need input, label.need select') || ov.querySelector('input,select'); if (f) f.focus();
+}
+/* баллы банкам — только в окне проверки (в таблице карты не показываются) */
+function kpPointsSection(task) {
+    var box = $('tsumPoints'); if (!box || !task) return;
+    var ed = hasPerm('action.task.edit');
+    apiJson('/api/tracker/map/realize_info?id=' + encodeURIComponent(task.id)).then(function(d) {
+        box = $('tsumPoints'); if (!box || !d || !d.success) return;
+        var banks = d.banks || [], pts = d.points || {};
+        if (!banks.length) { box.innerHTML = '<span class="kp-muted">у проверки нет банков</span>'; return; }
+        if (!ed) {
+            box.innerHTML = banks.map(function(b) { return '<span class="kp-score">' + escapeHtml(b) + '&nbsp;' + (typeof pts[b] === 'number' ? escapeHtml(kpNum(pts[b])) : '—') + '</span>'; }).join(' ');
+            return;
+        }
+        box.innerHTML = '<div class="kp-ed-grid tsum-pts-grid">' + banks.map(function(b) {
+            return '<label><span>' + escapeHtml(b) + '</span><input type="text" inputmode="decimal" data-tp="' + escapeHtml(b) + '" value="' + (typeof pts[b] === 'number' ? escapeHtml(kpNum(pts[b])) : '') + '" placeholder="—"></label>';
+        }).join('') + '</div><div class="tsum-pts-act"><span class="kp-ed-msg"></span><button type="button" class="kp-tbtn kp-ed-ok" id="tsumPointsSave">Сохранить баллы</button></div>'
+            + (d.need && d.need.banks && d.need.banks.length && KP_NEEDS_POINTS.indexOf(String(task.map_status || '').toLowerCase()) < 0 ? '<div class="kp-muted">При переводе в «Реализацию» нужно будет выставить баллы всем банкам.</div>' : '');
+        $('tsumPointsSave').onclick = function() {
+            var points = {}, bad = '', msg = box.querySelector('.kp-ed-msg');
+            Array.prototype.forEach.call(box.querySelectorAll('input[data-tp]'), function(i) {
+                var raw = i.value.trim().replace(',', '.').replace(/\s/g, ''); i.classList.remove('bad');
+                if (!raw) return;
+                var n = Number(raw); if (!isFinite(n)) { i.classList.add('bad'); bad = bad || i.getAttribute('data-tp'); return; }
+                points[i.getAttribute('data-tp')] = n;
+            });
+            if (bad) { msg.textContent = '❌ ' + bad + ': нужно число'; msg.className = 'kp-ed-msg err'; return; }
+            msg.textContent = 'Сохраняю…'; msg.className = 'kp-ed-msg';
+            apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, label: 'Сохранение', body: JSON.stringify({ id: task.id, points: points }) })
+                .then(function(r) {
+                    if (!r || !r.success) throw new Error((r && r.error) || 'Не удалось сохранить');
+                    kpApplyMapResp(task.id, r);
+                    msg.textContent = r.changed ? '✅ Сохранено' : 'Без изменений'; msg.className = 'kp-ed-msg';
+                    if (typeof kpRerender === 'function') kpRerender();
+                })
+                .catch(function(e) { msg.textContent = '❌ ' + ((e && e.message) || 'Ошибка').replace(/^HTTP \d+ — /, ''); msg.className = 'kp-ed-msg err'; });
+        };
+    }).catch(function() { var b2 = $('tsumPoints'); if (b2) b2.innerHTML = '<span class="kp-muted">не удалось загрузить баллы</span>'; });
 }
 function kpOpenEditor(btn) {
     var tr = btn.closest('tr[data-id]'); if (!tr) return;
@@ -1542,7 +1658,7 @@ function kpOpenEditor(btn) {
             var o = e.target.closest && e.target.closest('.kp-ed-opt'); if (!o) return;
             var v = o.getAttribute('data-v');
             if (v === cur) { kpEdClose(); return; }
-            kpEdSave(t, { map_status: v }, el);
+            kpSetMapStatus(t, v, el);
         });
     } else {
         var o = trkMapScores(t), banks = TRK_MAP_BANKS.slice();
@@ -4309,8 +4425,10 @@ function openTaskSummary(task) {
     dates += '</div>';
     h += '<div class="tsum-section-sep"></div>' + _tsumRow('📅 Сроки', dates);
     if (isAudit) { var _fdn = String(task.final_doc_no || '').trim(); h += _tsumRow('📎 Итоговый документ', _fdn ? escapeHtml(_fdn) : '<span class="kp-muted">не указан</span>'); }
+    if (isAudit) h += '<div class="tsum-section-sep"></div>' + _tsumRow('🏅 Баллы банкам', '<div id="tsumPoints"><span class="kp-muted">Загрузка…</span></div>');
     $('tsumBody').innerHTML = h;
     m.classList.add('active');
+    if (isAudit) kpPointsSection(task);
 }
 window.openTaskSummary = openTaskSummary;
 function _tsumCurrentTask() {

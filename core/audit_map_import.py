@@ -33,7 +33,9 @@ BANKS = list(tb_banks.ABBRS)
 MAP_COLS = (('map_no', "TEXT DEFAULT ''"), ('map_key', "TEXT DEFAULT ''"), ('map_activity', "TEXT DEFAULT ''"),
             ('map_status', "TEXT DEFAULT ''"), ('map_lead_tb', "TEXT DEFAULT ''"),
             ('map_participants', "TEXT DEFAULT ''"), ('map_plan_end', "TEXT DEFAULT ''"),
-            ('map_scores_json', "TEXT DEFAULT ''"), ('map_synced_at', "TEXT DEFAULT ''"))
+            ('map_scores_json', "TEXT DEFAULT ''"), ('map_synced_at', "TEXT DEFAULT ''"),
+            # v1.17: баллы рейтинга банкам-участникам и поля строки «Таблицы текущих проектов»; в файле карты их нет
+            ('map_points_json', "TEXT DEFAULT ''"), ('map_project_json', "TEXT DEFAULT ''"))
 # Заголовок -> поле. Ищется по началу нормализованного заголовка.
 HEADERS = (('номер', 'no'), ('направление', 'direction'), ('тип активности', 'activity'), ('карман', 'pocket'),
            ('ответственный', 'responsible'), ('наименование ап', 'name'), ('статус ап', 'status'),
@@ -172,8 +174,8 @@ def calc_load(db):
       участник = общая − руководитель.
     -> {'lead': {банк: x}, 'total': {банк: x}, 'tasks': число учтённых проверок}"""
     deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
-    lead, total, n = {}, {}, 0
-    for r in db.query("SELECT lead_department, map_lead_tb, map_status, map_scores_json FROM tasks "
+    lead, total, n, items = {}, {}, 0, []
+    for r in db.query("SELECT id, name, lead_department, map_lead_tb, map_status, map_scores_json FROM tasks "
                       "WHERE map_scores_json<>'' AND map_status<>''"):
         k = load_coef(r['map_status'])
         sc = scores_of(r['map_scores_json'])
@@ -188,7 +190,9 @@ def calc_load(db):
             total[b] = total.get(b, 0.0) + x * k
             if b == lb:
                 lead[b] = lead.get(b, 0.0) + x * k
-    return {'lead': lead, 'total': total, 'tasks': n}
+        # v1.17: слагаемые формулы — для окна истории графика
+        items.append({'id': r['id'], 'name': r['name'] or '', 'status': r['map_status'], 'k': k, 'lead': lb, 'scores': sc})
+    return {'lead': lead, 'total': total, 'tasks': n, 'items': items}
 
 
 def split_banks(text):
@@ -417,6 +421,8 @@ def apply_plan(db, plan, now=None):
             elif it['action'] == 'update':
                 tid = it['task_id']
                 sets = dict(it['fields'], **mp)
+                if mp.get('map_status'):  # v1.17: статус трекера следует за «Статусом АП»
+                    sets['status'] = _status(mp['map_status'])
                 tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets),
                         list(sets.values()) + [tid])
                 updated.append(tid)
@@ -427,3 +433,135 @@ def apply_plan(db, plan, now=None):
                         (tid, d))
     remember_statuses(db, [(it.get('map') or {}).get('map_status') for it in plan['items']])
     return {'created': created, 'updated': updated, 'new_banks': [b['name'] for b in plan.get('new_banks') or []]}
+
+
+# ---------------- v1.17: баллы участников и связь с «Таблицей текущих проектов» ----------------
+# «Статус АП» -> статус трекера (одна колонка «Статус АП» в карте; статус трекера нужен календарю, статистике и т.п.)
+def tracker_status(map_status):
+    return _status(map_status)
+
+
+# Проверка с таким «Статусом АП» попадает в «Таблицу текущих проектов» (раздел «Рейтинг и загрузка ТБ»).
+IN_RATING = ('реализация', 'завершено')
+# переход в эти статусы требует выставить баллы всем банкам-участникам и заполнить поля строки проектов
+NEEDS_POINTS = IN_RATING
+# столбцы таблицы проектов, которые трекер заполняет сам (ключи — нормализованные заголовки)
+PROJECT_AUTO = ('№', 'название проекта', 'направление', 'карман', 'номер', 'дата обновления')
+PROJECT_REQUIRED = ('квартал', '№ и дата исх.', 'вид проекта', 'инициатива ува по тб?')
+PROJECT_DEFAULT = ('№ и дата исх.', 'Квартал', 'Вид проекта', 'Инициатива УВА по ТБ?', 'Результаты',
+                   'Руководство', 'Технологичность', 'Срочность, объемы', 'Комментарий')
+PROJECT_NUMERIC = ('результаты', 'руководство', 'технологичность', 'срочность, объемы')
+MAX_POINTS = 1000
+
+
+def in_rating(map_status):
+    return _norm(map_status) in IN_RATING
+
+
+def points_of(js):
+    """map_points_json -> {банк: число}; 0 — допустимое значение (банку выставлено 0 баллов)."""
+    try:
+        d = json.loads(js) if js else {}
+    except (ValueError, TypeError):
+        return {}
+    out = {}
+    for b, x in (d.items() if isinstance(d, dict) else ()):
+        if isinstance(x, (int, float)) and not isinstance(x, bool) and x == x:
+            out[str(b)] = float(x)
+    return out
+
+
+def project_of(js):
+    try:
+        d = json.loads(js) if js else {}
+    except (ValueError, TypeError):
+        return {}
+    return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
+
+
+def task_banks(db, task_id, row=None):
+    """Банки проверки в порядке справочника: руководитель + участники (task_departments);
+    если в трекере банков нет — из «Отв. ТБ» и «Участники» файла карты."""
+    row = row or db.query_one('SELECT lead_department, map_lead_tb, map_participants FROM tasks WHERE id=?', (task_id,)) or {}
+    deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
+    ids = [r['department_id'] for r in db.query('SELECT department_id FROM task_departments WHERE task_id=?', (task_id,))]
+    if row.get('lead_department'):
+        ids.append(row['lead_department'])
+    got = {deps.get(i) or '' for i in ids} - {''}
+    if not got:
+        for f in ('map_lead_tb', 'map_participants'):
+            got |= set(split_banks(row.get(f) or '')[0])
+    order = list(tb_banks.ABBRS)
+    return sorted(got, key=lambda b: (order.index(b) if b in order else len(order), b))
+
+
+def project_fields(db):
+    """Поля строки «Таблицы текущих проектов», которые вводятся вручную при переходе в «Реализацию»:
+    [{'name', 'required', 'numeric', 'options'}]. Набор — по столбцам таблицы проектов рейтинга
+    (без автоматических и столбцов банков); если таблицы ещё нет — PROJECT_DEFAULT."""
+    try:
+        cols = [r['name'] for r in db.query('SELECT name FROM rating_project_columns ORDER BY pos')]
+    except Exception:
+        cols = []
+    banks = {_norm(b) for b in tb_banks.ABBRS}
+    names = [c for c in cols if _norm(c) not in PROJECT_AUTO and _norm(c) not in banks] or list(PROJECT_DEFAULT)
+    opts = {}
+    try:
+        opts['квартал'] = [r['name'] for r in db.query('SELECT name FROM rating_quarters ORDER BY pos')]
+    except Exception:
+        pass
+    opts['инициатива ува по тб?'] = ['да', 'нет']
+    try:
+        pos = {_norm(r['name']): r['pos'] for r in db.query('SELECT pos, name FROM rating_project_columns')}
+        if 'вид проекта' in pos:
+            seen = {}
+            for r in db.query('SELECT value FROM rating_project_cells WHERE col_pos=?', (pos['вид проекта'],)):
+                try:
+                    v = json.loads(r['value'])
+                except (ValueError, TypeError):
+                    v = None
+                if isinstance(v, str) and v.strip():
+                    seen.setdefault(_norm(v), v.strip())
+            opts['вид проекта'] = sorted(seen.values(), key=lambda x: x.lower())
+    except Exception:
+        pass
+    return [{'name': n, 'required': _norm(n) in PROJECT_REQUIRED, 'numeric': _norm(n) in PROJECT_NUMERIC,
+             'options': opts.get(_norm(n)) or []} for n in names]
+
+
+def _filled(v):
+    return v is not None and not (isinstance(v, str) and not v.strip())
+
+
+def missing_for_rating(db, task_id, points, project, row=None):
+    """Чего не хватает, чтобы проверка попала в таблицу проектов: {'banks': [...], 'fields': [...]}."""
+    banks = task_banks(db, task_id, row)
+    mb = [b for b in banks if b not in points]
+    if not banks:
+        mb = ['—']  # у проверки нет ни одного банка
+    proj = {_norm(k): v for k, v in (project or {}).items()}
+    mf = [f['name'] for f in project_fields(db) if f['required'] and not _filled(proj.get(_norm(f['name'])))]
+    return {'banks': mb, 'fields': mf}
+
+
+def rating_rows(db):
+    """Строки для «Таблицы текущих проектов» по карте: {task_id: {'name', 'eligible', 'values': {заголовок: значение}}}.
+    eligible — «Статус АП» Реализация/Завершено, баллы выставлены всем банкам проверки, обязательные поля заполнены."""
+    out = {}
+    for r in db.query("SELECT id, name, task_type, pocket, lead_department, map_lead_tb, map_participants, map_status, "
+                      "map_points_json, map_project_json FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
+        if not in_rating(r['map_status']):
+            out[r['id']] = {'name': r['name'], 'eligible': False, 'values': {}}
+            continue
+        pts, proj = points_of(r['map_points_json']), project_of(r['map_project_json'])
+        miss = missing_for_rating(db, r['id'], pts, proj, r)
+        vals = {'Название проекта': r['name'] or '',
+                'Направление': 'К' if r['task_type'] == 'корпоративная' else ('Р' if r['task_type'] == 'розничная' else None),
+                'Карман': r['pocket'] or None}
+        for k, v in proj.items():
+            vals[k] = v if _filled(v) else None
+        for b in tb_banks.ABBRS:
+            vals[b] = pts.get(b)
+        out[r['id']] = {'name': r['name'], 'eligible': not miss['banks'] and not miss['fields'], 'values': vals,
+                        'missing': miss}
+    return out
