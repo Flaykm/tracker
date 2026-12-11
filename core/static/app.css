@@ -11540,3 +11540,68 @@ body:not(.trk-theme-light) .kp-table td.kp-pocket-plain { color:var(--trk-text,#
 .map-imp-banks { margin: 6px 0 8px; }
 /* справочник банков: полное название рядом с аббревиатурой */
 .dict-item-name .dict-item-full { font-weight: 400; font-size: .82em; opacity: .7; margin-left: 4px; }
+
+/* ===== Карта проверок: инструменты таблицы (по образцу «Таблицы текущих проектов») ===== */
+#panel-tasks .kp-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#panel-tasks .kp-tools [hidden] { display:none !important; }
+#panel-tasks .kp-tools-gap { flex:1 1 auto; }
+.kp-tbtn { display:inline-flex; align-items:center; gap:4px; height:30px; padding:0 10px; border:1px solid var(--trk-border, rgba(0,0,0,.15)); border-radius:8px; background:var(--trk-card-bg, #fff); color:var(--trk-text, inherit); font:inherit; font-size:13px; cursor:pointer; white-space:nowrap; }
+.kp-tbtn:hover { border-color:var(--trk-accent, #2e7d32); }
+.kp-tbtn.active, .kp-tbtn[aria-pressed="true"] { background:var(--trk-accent, #2e7d32); border-color:var(--trk-accent, #2e7d32); color:#fff; }
+.kp-tbtn.kp-primary { background:var(--trk-accent, #2e7d32); border-color:var(--trk-accent, #2e7d32); color:#fff; }
+.kp-tbtn.kp-reset { color:var(--uix-f0625f, #e53935); }
+.kp-badge { font-size:11px; opacity:.7; }
+.kp-zoom { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--trk-text, inherit); }
+.kp-zoom input[type=range] { width:110px; accent-color:var(--trk-accent, #2e7d32); }
+.kp-znum { display:inline-flex; align-items:center; gap:2px; }
+.kp-znum input { width:46px; height:26px; padding:0 4px; border:1px solid var(--trk-border, rgba(0,0,0,.15)); border-radius:6px; background:var(--trk-card-bg, #fff); color:var(--trk-text, inherit); font:inherit; font-size:12px; text-align:right; }
+/* масштаб: 100 % — обычный размер, 0 % — половина */
+#tasksFullList.kp-wrap > .kp-table { font-size:calc(.86rem * var(--kp-z, 1)); width:max-content; min-width:100%; }
+#tasksFullList .kp-table th { font-size:calc(.76rem * var(--kp-z, 1)); padding:0; vertical-align:bottom; }
+#tasksFullList .kp-table td { padding:calc(7px * var(--kp-z, 1)) calc(10px * var(--kp-z, 1)); }
+.kp-hbtn { display:flex; align-items:flex-end; gap:3px; width:100%; padding:8px 10px; border:0; background:none; color:inherit; font:inherit; text-transform:inherit; letter-spacing:inherit; text-align:left; cursor:pointer; }
+.kp-hbtn:hover { color:var(--trk-accent, #2e7d32); }
+.kp-table th.kp-sorted .kp-hbtn, .kp-table th.kp-filtered .kp-hbtn { color:var(--trk-accent, #2e7d32); }
+.kp-table th.kp-filtered .kp-ind::after { content:""; display:inline-block; width:.5em; height:.5em; margin-left:.25em; border-radius:50%; background:var(--trk-accent, #2e7d32); vertical-align:middle; }
+#tasksFullList .kp-table thead th.kp-th-wrap .kp-hbtn { white-space:normal; line-height:1.25; }
+.kp-table th:not(.kp-th-wrap) .kp-hbtn { white-space:nowrap; }
+/* обрезка текста */
+.kp-table td.kp-pocket { white-space:normal; min-width:9em; max-width:16em; }
+.kp-table td.kp-name { min-width:14em; max-width:28em; }
+.kp-table td.kp-parts { min-width:6em; max-width:14em; }
+.kp-more, .kp-less { border:0; background:none; padding:0 2px; margin-left:2px; color:var(--trk-accent, #2e7d32); font:inherit; font-weight:700; cursor:pointer; }
+.kp-less { font-weight:600; font-size:.85em; text-decoration:underline; }
+.kp-more:hover, .kp-less:hover { text-decoration:underline; }
+/* компактный режим */
+#tasksFullList.kp-compact .kp-table td { padding:calc(3px * var(--kp-z, 1)) calc(6px * var(--kp-z, 1)); line-height:1.25; }
+#tasksFullList.kp-compact .kp-hbtn { padding:4px 6px; }
+#tasksFullList.kp-compact .kp-table .kp-sub { display:none; }
+#tasksFullList.kp-compact .kp-table .task-card-badge { padding:1px 6px; font-size:.85em; }
+#tasksFullList.kp-compact .kp-table td.kp-name { min-width:11em; max-width:22em; }
+#tasksFullList.kp-compact .kp-table td.kp-pocket { min-width:7em; max-width:12em; }
+#tasksFullList .kp-empty-row td { cursor:default; }
+/* всплывающее окно: меню столбца и выбор столбцов */
+.kp-pop { position:fixed; z-index:10050; width:290px; max-width:calc(100vw - 16px); overflow:auto; padding:10px; border:1px solid var(--trk-border, rgba(0,0,0,.15)); border-radius:10px; background:var(--trk-card-bg, #fff); color:var(--trk-text, #111); box-shadow:0 8px 28px rgba(0,0,0,.18); font-size:13px; }
+body:not(.trk-theme-light) .kp-pop { background:#1f2326; color:var(--trk-text, #e6e6e6); border-color:rgba(255,255,255,.12); }
+.kp-pop[hidden] { display:none; }
+.kp-pop-title { font-weight:700; margin-bottom:6px; }
+.kp-pop-sec { margin:8px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.03em; opacity:.65; }
+.kp-mi { display:flex; align-items:center; gap:6px; width:100%; padding:5px 6px; border:0; border-radius:6px; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.kp-mi:hover, .kp-mi.active { background:rgba(46,125,50,.12); }
+.kp-search { width:100%; box-sizing:border-box; height:28px; padding:0 8px; border:1px solid var(--trk-border, rgba(0,0,0,.15)); border-radius:6px; background:transparent; color:inherit; font:inherit; }
+.kp-vals-act { display:flex; gap:12px; margin:4px 0; }
+.kp-link { border:0; background:none; padding:0; color:var(--trk-accent, #2e7d32); font:inherit; font-size:12px; cursor:pointer; }
+.kp-vals { list-style:none; margin:0; padding:0; max-height:220px; overflow:auto; }
+.kp-vals label { display:flex; align-items:center; gap:6px; padding:2px 2px; cursor:pointer; }
+.kp-vt { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kp-vn { font-size:11px; opacity:.6; }
+.kp-pop-foot { display:flex; justify-content:flex-end; gap:6px; margin-top:8px; flex-wrap:wrap; }
+.kp-meta { font-size:12px; opacity:.7; margin-bottom:6px; }
+.kp-cols { list-style:none; margin:0; padding:0; max-height:330px; overflow:auto; }
+.kp-ci { display:flex; align-items:center; gap:6px; padding:3px 4px; border-radius:6px; cursor:grab; }
+.kp-ci.off { opacity:.55; }
+.kp-ci.drag { background:rgba(46,125,50,.14); }
+.kp-ci label { flex:1 1 auto; display:flex; align-items:center; gap:6px; cursor:pointer; }
+.kp-grip { opacity:.45; font-size:11px; }
+.kp-mv { width:22px; height:22px; border:1px solid var(--trk-border, rgba(0,0,0,.15)); border-radius:5px; background:none; color:inherit; cursor:pointer; padding:0; }
+.kp-mv:disabled { opacity:.3; cursor:default; }

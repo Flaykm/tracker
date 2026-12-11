@@ -236,67 +236,12 @@
     {% if P.get('tab.tasks') %}
     <div class="tracker-panel{% if AT == 'tasks' %} active{% endif %}" id="panel-tasks">
         <div class="sum-toolbar">
-            <label class="sum-filter" title="Банк"><span>🏢</span>
-                <select id="tskDeptFilter"><option value="">Банки</option></select>
-            </label>
-            <label class="sum-filter" title="Куратор ЦА"><span>👤</span>
-                <select id="tskCuratorFilter">
-                    <option value="">Куратор ЦА</option>
-                    <option value="Куратор1">Куратор1</option>
-                    <option value="Куратор2">Куратор2</option>
-                    <option value="Куратор3">Куратор3</option>
-                    <option value="нет">нет</option>
-                </select>
-            </label>
-            <label class="sum-filter" title="Карман"><span>🗂</span>
-                <select id="tskPocketFilter"><option value="">Карман</option></select>
-            </label>
-            <label class="sum-filter" title="Тип проверки"><span>🏷</span>
-                <select id="tskTypeFilter">
-                    <option value="">Тип</option>
-                    <option value="АП">АП</option>
-                    <option value="Другое">Другое</option>
-                    <option value="__none__">— не указан</option>
-                </select>
-            </label>
-            <div class="tsk-dir-seg" id="tskDirSeg" role="group" aria-label="Направление" title="Направление проверки">
-                <button type="button" data-v="">Все</button>
-                <button type="button" data-v="розничная">Розничное</button>
-                <button type="button" data-v="корпоративная">Корпоративное</button>
-            </div>
-            <label class="sum-filter tsk-search-wrap" title="Поиск по названию, описанию, приказу и комментариям">
-                <span>🔍</span>
-                <input type="text" id="tskSearchInput" placeholder="Поиск…" autocomplete="off">
-                <button type="button" class="tsk-search-clear" id="tskSearchClear" title="Очистить (Esc)" style="display:none;">×</button>
-            </label>
-            <span class="tsk-search-count" id="tskSearchCount"></span>
-            <label class="sum-filter" title="Сортировка"><span>⇅</span>
-                <select id="tskSortSelect" class="sort-select">
-                    <option value="deadline_asc">Дедлайн ↑</option>
-                    <option value="deadline_desc">Дедлайн ↓</option>
-                    <option value="created_desc">Новые сверху</option>
-                    <option value="created_asc">Старые сверху</option>
-                    <option value="name_asc">Имя A→Я</option>
-                    <option value="name_desc">Имя Я→A</option>
-                    <option value="status">По статусу</option>
-                    <option value="audit_type_asc">Тип А→Я</option>
-                    <option value="audit_type_desc">Тип Я→А</option>
-                    <option value="overdue_first">Просрочка сверху</option>
-                </select>
-            </label>
             <div class="segmented" id="tskViewSeg" title="Вид отображения задач">
                 <button type="button" data-view="list" title="Список: одна задача в строке">📋 Список</button>
                 <button type="button" data-view="tile" title="Плитка">▢ Плитка</button>
             </div>
-            <div class="segmented" id="tskViewMode" style="margin-left:auto;">
-                <button class="active" data-mode="all">Все</button>
-                <button data-mode="planning">Планирование</button>
-                <button data-mode="approved">Утверждена</button>
-                <button data-mode="active">Активна</button>
-                <button data-mode="done">Завершена</button>
-                <button data-mode="cancelled">Отменена</button>
-                <button data-mode="attention" class="tsk-attention-btn" title="Проблемные проверки">🚨 Проблемные</button>
-            </div>
+            <div class="kp-tools" id="kpTools" aria-label="Таблица карты проверок"></div>
+            <span class="kp-tools-gap"></span>
             {% if current_user and current_user.role == 'admin' %}
             <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
             {% endif %}

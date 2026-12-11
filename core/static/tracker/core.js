@@ -963,72 +963,522 @@ document.addEventListener('input', function(e) {
         e.target.classList.remove('lead-invalid');
     }
 });
-function trkMapTableHtml(tasks) {
-    var stMap = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена' };
-    var depById = function(id) { return (state.departments || []).find(function(x) { return x.id === id; }) || null; };
-    var depAbbr = function(id) { var d = depById(id); return d ? trkDepAbbr(d) : (id || ''); };
-    var depName = function(id) { var d = depById(id); return d ? (d.full_name || d.name) : (id || ''); };
-    var empName = function(id) { var e = (state.employees || []).find(function(x) { return x.id === id; }); return e ? maskName(e.name) : ''; };
-    var extras = {};
+/* ============================================================
+   КАРТА ПРОВЕРОК — таблица «Список».
+   По образцу «Таблицы текущих проектов» («Рейтинг и загрузка ТБ»):
+   обрезка длинного текста («…» / «Скрыть», полный текст в подсказке),
+   сортировка и фильтр по значениям из шапки столбца, выбор и порядок
+   столбцов («☰ Колонки»), масштаб 0–100 %, компактный режим.
+   Порядок/скрытые столбцы, масштаб и компактный режим хранятся в
+   localStorage (tracker_kp_prefs); фильтры и сортировка — до перезагрузки.
+   ============================================================ */
+var KP_LS = 'tracker_kp_prefs';
+var KP_ST = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена' };
+var KP_ST_RANK = { active: 1, approved: 2, planning: 3, done: 4, cancelled: 5 };
+var kp = { order: null, hidden: {}, zoom: 100, compact: false, filters: {}, sort: { id: '', dir: 0 }, open: {}, menu: null, base: [] };
+(function() {
+    try {
+        var p = JSON.parse(localStorage.getItem(KP_LS) || '{}');
+        if (Array.isArray(p.order)) kp.order = p.order.map(String);
+        if (Array.isArray(p.hidden)) p.hidden.forEach(function(n) { kp.hidden[n] = true; });
+        if (typeof p.zoom === 'number' && p.zoom >= 0 && p.zoom <= 100) kp.zoom = Math.round(p.zoom);
+        kp.compact = p.compact === true;
+    } catch (e) {}
+})();
+function kpSavePrefs() {
+    try { localStorage.setItem(KP_LS, JSON.stringify({ order: kp.order, hidden: Object.keys(kp.hidden), zoom: kp.zoom, compact: kp.compact })); } catch (e) {}
+}
+function kpZoomScale(z) { return 0.5 + z / 200; }   // 100 % — обычный шрифт, 0 % — половина
+function kpMuted() { return '<span class="kp-muted">—</span>'; }
+function kpNumKey(v) { return (typeof v === 'number' && isFinite(v)) ? [0, v] : [2, 0]; }
+function kpStrKey(v) { v = String(v == null ? '' : v).trim(); return v ? [1, v] : [2, 0]; }
+function kpFlat(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+function kpCtx() {
+    var deps = {}, emps = {}, extras = {};
+    (state.departments || []).forEach(function(d) { deps[d.id] = d; });
+    (state.employees || []).forEach(function(e) { emps[e.id] = e; });
     (state.tasks || []).forEach(function(x) { if (x.task_kind === 'other' && x.other_subkind === 'audit_extra' && x.parent_task_id) (extras[x.parent_task_id] = extras[x.parent_task_id] || []).push(x); });
+    return {
+        abbr: function(id) { var d = deps[id]; return d ? trkDepAbbr(d) : (id || ''); },
+        full: function(id) { var d = deps[id]; return d ? (d.full_name || d.name) : (id || ''); },
+        emp: function(id) { var e = emps[id]; return e ? maskName(e.name) : ''; },
+        extras: extras
+    };
+}
+function kpParts(t) { return (t.department_ids || []).filter(function(d) { return d !== t.lead_department; }); }
+function kpTerm(t) {
+    var prs = _trkTaskPeriods(t);
+    return prs.length > 1
+        ? prs.map(function(p) { return formatDateShort(p.start) + '–' + formatDateShort(p.end); }).join(' + ')
+        : (t.start_date ? formatDateShort(t.start_date) : '') + (t.start_date && t.deadline ? ' → ' : '') + (t.deadline ? formatDateShort(t.deadline) : '');
+}
+function kpScoreBanks(t) {
+    var o = trkMapScores(t) || {};
+    return Object.keys(o).filter(function(b) { return typeof o[b] === 'number' && o[b]; });
+}
+/* Обрезка: lim.words — по словам, lim.chars — по символам; в компактном режиме лимит меньше */
+function kpCut(t, id, text, lim) {
+    text = String(text == null ? '' : text);
+    var flat = kpFlat(text), prev;
+    if (!flat) return '';
+    var k = kp.compact ? 0.6 : 1;
+    if (lim.words) {
+        var n = Math.max(2, Math.ceil(lim.words * k)), words = flat.split(' ');
+        if (words.length <= n) return escapeHtml(text);
+        prev = words.slice(0, n).join(' ');
+    } else {
+        var m = Math.max(8, Math.ceil(lim.chars * k));
+        if (flat.length <= m) return escapeHtml(text);
+        var sp = flat.lastIndexOf(' ', m);
+        prev = flat.slice(0, sp > m * 0.6 ? sp : m);
+    }
+    var key = escapeHtml(t.id + ':' + id);
+    if (kp.open[t.id + ':' + id]) {
+        return '<span class="kp-full">' + escapeHtml(text) + ' <button type="button" class="kp-less" data-kp-open="' + key + '" aria-expanded="true" title="Свернуть текст">Скрыть</button></span>';
+    }
+    prev = prev.replace(/[\s,.;:\u2013\u2014-]+$/, '');
+    return '<span class="kp-cut" title="' + escapeHtml(flat) + '">' + escapeHtml(prev)
+        + '<button type="button" class="kp-more" data-kp-open="' + key + '" aria-expanded="false" aria-label="Показать текст полностью" title="Показать полностью">…</button></span>';
+}
+var KP_COLS = [
+    { id: 'no', label: '№',
+      vals: function(t) { return t.map_no ? [String(t.map_no)] : []; },
+      sort: function(t) { var n = parseFloat(String(t.map_no || '').replace(',', '.')); return isFinite(n) ? [0, n] : kpStrKey(t.map_no); },
+      cell: function(t) { return '<td class="kp-no">' + (t.map_no ? escapeHtml(t.map_no) : kpMuted()) + '</td>'; } },
+    { id: 'name', label: 'Проверка',
+      vals: function(t) { return kpFlat(t.name) ? [kpFlat(t.name)] : []; },
+      sort: function(t) { return kpStrKey(t.name); },
+      cell: function(t, c) {
+          var sub = '';
+          if ((t.task_kind || 'audit') === 'other') {
+              var par = t.parent_task_id ? (state.tasks || []).find(function(x) { return x.id === t.parent_task_id; }) : null;
+              sub = '<div class="kp-sub">' + escapeHtml(TRK_OTHER_SUB[t.other_subkind] || TRK_OTHER_SUB.other) + (par ? ' · ' + escapeHtml(par.name) : '') + '</div>';
+          } else if (c.extras[t.id]) sub = '<div class="kp-sub">🧩 доп. задач: ' + c.extras[t.id].length + '</div>';
+          var docs = Array.isArray(t.orders) ? t.orders.filter(function(o) { return o && (o.value || o.description); }) : [];
+          if (docs.length) sub += '<div class="kp-sub kp-docs" title="' + escapeHtml(docs.map(function(o) { return window.trkDocTypeLabel(o) + ': ' + (o.description || o.value); }).join('\n')) + '">📄 документов: ' + docs.length + '</div>';
+          return '<td class="kp-name"><span class="dict-item-name">' + kpCut(t, 'name', t.name || '', { words: 8 }) + '</span>' + sub + '</td>';
+      } },
+    { id: 'dir', label: 'Напр.',
+      vals: function(t) { return t.task_type === 'корпоративная' ? ['К — корпоративное'] : (t.task_type === 'розничная' ? ['Р — розничное'] : []); },
+      sort: function(t) { return kpStrKey(t.task_type); },
+      cell: function(t) { return '<td class="kp-dir" title="' + escapeHtml(t.task_type || 'не указано') + '">' + (t.task_type === 'корпоративная' ? 'К' : (t.task_type === 'розничная' ? 'Р' : kpMuted())) + '</td>'; } },
+    { id: 'pocket', label: 'Карман',
+      vals: function(t) { var p = kpFlat(t.pocket); return p ? [p] : []; },
+      sort: function(t) { return kpStrKey(t.pocket); },
+      cell: function(t) { var p = String(t.pocket || '').trim(); return '<td class="kp-pocket kp-pocket-plain">' + (p ? kpCut(t, 'pocket', p, { chars: 26 }) : kpMuted()) + '</td>'; } },
+    { id: 'type', label: 'Тип',
+      vals: function(t) { var a = kpFlat(t.audit_type); return a ? [a] : []; },
+      sort: function(t) { return kpStrKey(t.audit_type); },
+      cell: function(t) {
+          var a = String(t.audit_type || '').trim();
+          return '<td class="kp-type">' + (a ? escapeHtml(a) : kpMuted()) + (t.map_activity && t.map_activity !== a ? '<div class="kp-sub">' + kpCut(t, 'activity', t.map_activity, { words: 3 }) + '</div>' : '') + '</td>';
+      } },
+    { id: 'km', label: 'КМ',
+      vals: function(t) { var k = kpFlat(t.km); return k ? [k] : []; },
+      sort: function(t) { return kpStrKey(t.km); },
+      cell: function(t) { var k = String(t.km || '').trim(); return '<td class="kp-km">' + (k ? escapeHtml(k) : kpMuted()) + '</td>'; } },
+    { id: 'cur', label: 'Куратор ЦА',
+      vals: function(t) { return [(t.curator && t.curator !== 'нет') ? kpFlat(t.curator) : 'не указан']; },
+      sort: function(t) { return (t.curator && t.curator !== 'нет') ? kpStrKey(t.curator) : [2, 0]; },
+      cell: function(t) { return '<td class="kp-cur">' + ((t.curator && t.curator !== 'нет') ? escapeHtml(t.curator) : '<span class="kp-warn">не указан</span>') + '</td>'; } },
+    { id: 'lead', label: 'Руководитель',
+      vals: function(t, c) { return t.lead_department ? [c.abbr(t.lead_department)] : (t.map_lead_tb ? [kpFlat(t.map_lead_tb)] : []); },
+      sort: function(t, c) { return kpStrKey(t.lead_department ? c.abbr(t.lead_department) : t.map_lead_tb); },
+      cell: function(t, c) {
+          return '<td class="kp-lead">' + (t.lead_department
+              ? '<span title="' + escapeHtml(c.full(t.lead_department) + (t.lead_employee ? ' → ' + c.emp(t.lead_employee) : '')) + '">' + escapeHtml(c.abbr(t.lead_department)) + '</span>'
+              : (t.map_lead_tb ? '<span class="kp-maptxt" title="Из таблицы, банка нет в справочнике">' + escapeHtml(t.map_lead_tb) + '</span>' : kpMuted())) + '</td>';
+      } },
+    { id: 'parts', label: 'Участники',
+      vals: function(t, c) { var p = kpParts(t).map(c.abbr); return p.length ? p : (t.map_participants ? [kpFlat(t.map_participants)] : []); },
+      sort: function(t, c) { return kpStrKey(kpParts(t).map(c.abbr).join(', ') || t.map_participants); },
+      cell: function(t, c) {
+          var ids = kpParts(t), p = ids.map(c.abbr);
+          return '<td class="kp-parts"' + (ids.length ? ' title="' + escapeHtml(ids.map(c.full).join(', ')) + '"' : '') + '>'
+              + (p.length ? escapeHtml(p.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : kpMuted())) + '</td>';
+      } },
+    { id: 'status', label: 'Статус',
+      vals: function(t) { var sv = t.status || 'active'; return [KP_ST[sv] || sv]; },
+      sort: function(t) { return [0, KP_ST_RANK[t.status || 'active'] || 9]; },
+      cell: function(t) { var sv = t.status || 'active'; return '<td class="kp-status"><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(KP_ST[sv] || sv) + '</span></td>'; } },
+    { id: 'term', label: 'Срок',
+      vals: function(t) { var s = kpTerm(t); return s ? [s] : []; },
+      sort: function(t) { return kpStrKey(t.deadline || t.start_date); },
+      cell: function(t) { return '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(kpTerm(t) || '—') + '</td>'; } },
+    { id: 'planend', label: 'План. заверш.', wrap: true,
+      vals: function(t) { var p = kpFlat(t.map_plan_end); return p ? [p] : []; },
+      sort: function(t) { return kpStrKey(t.map_plan_end); },
+      cell: function(t) { return '<td class="kp-planend">' + (t.map_plan_end ? escapeHtml(t.map_plan_end) : kpMuted()) + '</td>'; } },
+    { id: 'days', label: 'Длительность этапа', wrap: true,
+      vals: function(t) { var d = trkDaysSinceStart(t); return d === null ? [] : [d + ' дн.']; },
+      sort: function(t) { var d = trkDaysSinceStart(t); return d === null ? [2, 0] : [0, d]; },
+      cell: function(t) { var d = trkDaysSinceStart(t); return '<td class="kp-days">' + (d === null ? kpMuted() : d + ' дн.') + '</td>'; } },
+    { id: 'scores', label: 'Баллы ТБ',
+      vals: function(t) { return kpScoreBanks(t); },
+      sort: function(t) { var o = trkMapScores(t) || {}, s = 0; Object.keys(o).forEach(function(b) { if (typeof o[b] === 'number') s += o[b]; }); return s ? [0, s] : [2, 0]; },
+      cell: function(t) { return '<td class="kp-scores">' + trkMapScoresHtml(t) + '</td>'; } },
+    /* «Комментарий» — то же поле, что «📁 Комментарии» в окне проверки (tasks.folder); только администратору */
+    { id: 'comment', label: 'Комментарий', admin: true,
+      vals: function(t) { var f = kpFlat(t.folder); return f ? [f.length > 80 ? f.slice(0, 80) + '…' : f] : []; },
+      sort: function(t) { return kpStrKey(t.folder); },
+      cell: function(t) { var cm = String(t.folder || '').trim(); return '<td class="kp-comment">' + (cm ? kpCut(t, 'comment', cm, { words: 6 }) : kpMuted()) + '</td>'; } },
+    { id: 'fdoc', label: 'Итоговый документ', wrap: true,
+      vals: function(t) { var f = kpFlat(t.final_doc_no); return f ? [f] : []; },
+      sort: function(t) { return kpStrKey(t.final_doc_no); },
+      cell: function(t) { var f = String(t.final_doc_no || '').trim(); return '<td class="kp-fdoc">' + (f ? kpCut(t, 'fdoc', f, { chars: 24 }) : kpMuted()) + '</td>'; } }
+];
+function kpAllCols() {
+    var isAdm = !!(state.currentUser && state.currentUser.role === 'admin');
+    return KP_COLS.filter(function(c) { return !c.admin || isAdm; });
+}
+function kpColById(id) { return KP_COLS.find(function(c) { return c.id === id; }) || null; }
+/* порядок: сохранённый (без устаревших столбцов) + новые столбцы в исходных местах в конце */
+function kpOrder() {
+    var all = kpAllCols().map(function(c) { return c.id; });
+    var ord = (kp.order || []).filter(function(id) { return all.indexOf(id) >= 0; });
+    all.forEach(function(id) { if (ord.indexOf(id) < 0) ord.push(id); });
+    return ord;
+}
+function kpVisCols() {
+    var v = kpOrder().filter(function(id) { return !kp.hidden[id]; }).map(kpColById);
+    return v.length ? v : [kpColById('name')];
+}
+function kpActiveFilters() {
+    return Object.keys(kp.filters).filter(function(id) { var f = kp.filters[id]; return f && (f.nonEmpty || f.values); });
+}
+function kpPasses(t, c) {
+    var ids = Object.keys(kp.filters);
+    for (var i = 0; i < ids.length; i++) {
+        var f = kp.filters[ids[i]], col = kpColById(ids[i]);
+        if (!col || !f) continue;
+        var vs = col.vals(t, c);
+        if (f.nonEmpty && !vs.length) return false;
+        if (f.values) {
+            if (!vs.length) vs = [''];
+            if (!vs.some(function(v) { return Object.prototype.hasOwnProperty.call(f.values, v); })) return false;
+        }
+    }
+    return true;
+}
+/* фильтры и сортировка из шапки; без сортировки — прежний порядок (по дедлайну) */
+function kpApply(tasks) {
+    var c = kpCtx();
+    kp.base = tasks.slice();
+    var out = tasks.filter(function(t) { return kpPasses(t, c); });
+    var col = kp.sort.dir ? kpColById(kp.sort.id) : null, dir = kp.sort.dir;
+    if (col) {
+        out.sort(function(a, b) {
+            var x = col.sort(a, c), y = col.sort(b, c);
+            if (x[0] !== y[0]) return x[0] - y[0];   // пустые всегда внизу
+            var r = x[0] === 0 ? x[1] - y[1] : (x[0] === 1 ? String(x[1]).localeCompare(String(y[1]), 'ru', { numeric: true, sensitivity: 'base' }) : 0);
+            return r * dir;
+        });
+    }
+    return out;
+}
+function trkMapTableHtml(tasks) {
+    var c = kpCtx();
     var canDel = hasPerm('action.task.delete') && !!(state.currentUser && state.currentUser.role === 'admin');
-    /* Столбец «Комментарий» — только администратору (сервер и так отдаёт остальным пустой folder) */
-    var showCmt = !!(state.currentUser && state.currentUser.role === 'admin');
-    var h = '<table class="kp-table"><thead><tr>'
-        + '<th>№</th><th>Проверка</th><th>Напр.</th><th>Карман</th><th>Тип</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th class="kp-th-wrap">Статус АП</th><th>Срок</th><th class="kp-th-wrap">План. заверш.</th><th class="kp-th-wrap">Длительность этапа</th><th>Баллы ТБ</th>' + (showCmt ? '<th>Комментарий</th>' : '') + '<th class="kp-th-wrap">Итоговый документ</th>'
-        + (canDel ? '<th></th>' : '') + '</tr></thead><tbody>';
+    var cols = kpVisCols();
+    var h = '<table class="kp-table"><thead><tr>';
+    cols.forEach(function(col) {
+        var f = kp.filters[col.id], filt = !!(f && (f.nonEmpty || f.values));
+        var srt = kp.sort.id === col.id ? kp.sort.dir : 0;
+        h += '<th class="kp-th-' + col.id + (col.wrap ? ' kp-th-wrap' : '') + (filt ? ' kp-filtered' : '') + (srt ? ' kp-sorted' : '') + '" aria-sort="' + (srt > 0 ? 'ascending' : (srt < 0 ? 'descending' : 'none')) + '">'
+            + '<button type="button" class="kp-hbtn" data-kp-col="' + col.id + '" aria-haspopup="dialog" aria-expanded="false" title="Сортировка и фильтр">'
+            + escapeHtml(col.label) + '<span class="kp-ind" aria-hidden="true">' + (srt > 0 ? '▲' : (srt < 0 ? '▼' : '')) + '</span></button></th>';
+    });
+    if (canDel) h += '<th class="kp-th-act"></th>';
+    h += '</tr></thead><tbody>';
+    if (!tasks.length) {
+        h += '<tr class="kp-empty-row"><td colspan="' + (cols.length + (canDel ? 1 : 0)) + '"><div class="dict-empty trk-empty">Нет проверок по фильтру · <a href="#" class="trk-empty-reset">сбросить фильтры</a></div></td></tr>';
+    }
     tasks.forEach(function(t) {
         var sv = t.status || 'active';
-        var isOther = (t.task_kind || 'audit') === 'other';
-        var lead = t.lead_department
-            ? '<span title="' + escapeHtml(depName(t.lead_department) + (t.lead_employee ? ' → ' + empName(t.lead_employee) : '')) + '">' + escapeHtml(depAbbr(t.lead_department)) + '</span>'
-            : (t.map_lead_tb ? '<span class="kp-maptxt" title="Из таблицы, банка нет в справочнике">' + escapeHtml(t.map_lead_tb) + '</span>' : '<span class="kp-muted">—</span>');
-        var partIds = (t.department_ids || []).filter(function(d) { return d !== t.lead_department; });
-        var parts = partIds.map(depAbbr);
-        var cur = (t.curator && t.curator !== 'нет') ? escapeHtml(t.curator) : '<span class="kp-warn">не указан</span>';
-        var nm = escapeHtml(t.name || '');
-        var pk = String(t.pocket || '').trim();
-        var km = String(t.km || '').trim();
-        var atype = String(t.audit_type || '').trim();
-        var days = trkDaysSinceStart(t);
-        var fdocNo = String(t.final_doc_no || '').trim();
-        var fdoc = fdocNo ? '<span title="' + escapeHtml(fdocNo) + '">' + escapeHtml(fdocNo) + '</span>' : '<span class="kp-muted">—</span>';
-        /* «Комментарий» — то же поле, что «📁 Комментарии» в окне проверки (tasks.folder) */
-        var cmt = String(t.folder || '').trim();
-        var cmtHtml = cmt ? '<div class="kp-comment-text" title="' + escapeHtml(cmt) + '">' + escapeHtml(cmt).replace(/\n/g, '<br>') + '</div>' : '<span class="kp-muted">—</span>';
-        var sub = '';
-        if (isOther) {
-            var par = t.parent_task_id ? (state.tasks || []).find(function(x) { return x.id === t.parent_task_id; }) : null;
-            sub = '<div class="kp-sub">' + escapeHtml(TRK_OTHER_SUB[t.other_subkind] || TRK_OTHER_SUB.other) + (par ? ' · ' + escapeHtml(par.name) : '') + '</div>';
-        } else if (extras[t.id]) sub = '<div class="kp-sub">🧩 доп. задач: ' + extras[t.id].length + '</div>';
-        var _docs = Array.isArray(t.orders) ? t.orders.filter(function(o) { return o && (o.value || o.description); }) : [];
-        if (_docs.length) sub += '<div class="kp-sub kp-docs" title="' + escapeHtml(_docs.map(function(o) { return window.trkDocTypeLabel(o) + ': ' + (o.description || o.value); }).join('\n')) + '">📄 документов: ' + _docs.length + '</div>';
-        var prs = _trkTaskPeriods(t);
-        var term = prs.length > 1
-            ? prs.map(function(p) { return formatDateShort(p.start) + '–' + formatDateShort(p.end); }).join(' + ')
-            : (t.start_date ? formatDateShort(t.start_date) : '') + (t.start_date && t.deadline ? ' → ' : '') + (t.deadline ? formatDateShort(t.deadline) : '');
-        h += '<tr class="dict-item kp-row st-' + escapeHtml(sv) + (t.overdue ? ' kp-row--overdue' : '') + '" data-id="' + escapeHtml(t.id) + '">'
-            + '<td class="kp-no">' + (t.map_no ? escapeHtml(t.map_no) : '<span class="kp-muted">—</span>') + '</td>'
-            + '<td class="kp-name"><span class="dict-item-name">' + nm + '</span>' + sub + '</td>'
-            + '<td class="kp-dir" title="' + escapeHtml(t.task_type || 'не указано') + '">' + (t.task_type === 'корпоративная' ? 'К' : (t.task_type === 'розничная' ? 'Р' : '<span class="kp-muted">—</span>')) + '</td>'
-            + '<td class="kp-pocket kp-pocket-plain">' + (pk ? escapeHtml(pk) : '<span class="kp-muted">—</span>') + '</td>'
-            + '<td class="kp-type">' + (atype ? escapeHtml(atype) : '<span class="kp-muted">—</span>') + (t.map_activity && t.map_activity !== atype ? '<div class="kp-sub">' + escapeHtml(t.map_activity) + '</div>' : '') + '</td>'
-            + '<td class="kp-km">' + (km ? escapeHtml(km) : '<span class="kp-muted">—</span>') + '</td>'
-            + '<td class="kp-cur">' + cur + '</td><td class="kp-lead">' + lead + '</td>'
-            + '<td class="kp-parts"' + (partIds.length ? ' title="' + escapeHtml(partIds.map(depName).join(', ')) + '"' : '') + '>' + (parts.length ? escapeHtml(parts.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : '<span class="kp-muted">—</span>')) + '</td>'
-            + '<td><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(stMap[sv] || sv) + '</span></td>'
-            + '<td class="kp-mapst">' + (t.map_status ? escapeHtml(t.map_status) : '<span class="kp-muted">—</span>') + '</td>'
-            + '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(term || '—') + '</td>'
-            + '<td class="kp-planend">' + (t.map_plan_end ? escapeHtml(t.map_plan_end) : '<span class="kp-muted">—</span>') + '</td>'
-            + '<td class="kp-days">' + (days === null ? '<span class="kp-muted">—</span>' : days + ' дн.') + '</td>'
-            + '<td class="kp-scores">' + trkMapScoresHtml(t) + '</td>'
-            + (showCmt ? '<td class="kp-comment">' + cmtHtml + '</td>' : '')
-            + '<td class="kp-fdoc">' + fdoc + '</td>'
-            + (canDel ? '<td class="dict-actions"><button class="dict-action-btn danger" data-act="delete" title="Удалить">🗑</button></td>' : '')
-            + '</tr>';
+        h += '<tr class="dict-item kp-row st-' + escapeHtml(sv) + (t.overdue ? ' kp-row--overdue' : '') + '" data-id="' + escapeHtml(t.id) + '">';
+        cols.forEach(function(col) { h += col.cell(t, c); });
+        if (canDel) h += '<td class="dict-actions"><button class="dict-action-btn danger" data-act="delete" title="Удалить">🗑</button></td>';
+        h += '</tr>';
     });
     return h + '</tbody></table>';
 }
+function kpRerender() { if (typeof renderTasksFull === 'function') renderTasksFull(); }
+function kpResetFilters() { kp.filters = {}; kp.sort = { id: '', dir: 0 }; kpClosePop(); kpRerender(); }
+/* ---- панель: Колонки / Компактно / Масштаб / Сбросить фильтры ---- */
+function kpRenderTools(isList) {
+    var box = $('kpTools'); if (!box) return;
+    if (!box._kpInit) {
+        box._kpInit = true;
+        box.innerHTML = '<button type="button" class="kp-tbtn kp-list-only" id="kpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие столбцы показывать и в каком порядке">☰ Колонки <span class="kp-badge" id="kpColsBadge"></span></button>'
+            + '<button type="button" class="kp-tbtn kp-list-only" id="kpCompactBtn" aria-pressed="false" title="Компактный режим: меньше отступы, короче текст, без вспомогательных строк">▤ Компактно</button>'
+            + '<span class="kp-zoom kp-list-only"><label for="kpZoom">Масштаб</label>'
+            + '<input type="range" id="kpZoom" min="0" max="100" step="10" value="' + kp.zoom + '">'
+            + '<span class="kp-znum"><input type="number" id="kpZoomNum" min="0" max="100" step="1" inputmode="numeric" value="' + kp.zoom + '" aria-label="Масштаб таблицы, %">%</span></span>'
+            + '<button type="button" class="kp-tbtn kp-reset" id="kpResetBtn" hidden title="Снять все фильтры и сортировку столбцов">✕ Сбросить фильтры <b id="kpResetN"></b></button>';
+        $('kpColsBtn').addEventListener('click', function(e) { e.stopPropagation(); kpOpenColsPop(this); });
+        $('kpCompactBtn').addEventListener('click', function() { kp.compact = !kp.compact; kpSavePrefs(); kpRerender(); });
+        $('kpResetBtn').addEventListener('click', kpResetFilters);
+        $('kpZoom').addEventListener('input', function() { kpSetZoom(+this.value); });
+        var zn = $('kpZoomNum');
+        zn.addEventListener('input', function() { if (this.value !== '' && isFinite(+this.value)) kpSetZoom(+this.value, true); });
+        zn.addEventListener('change', function() { kpSetZoom(this.value === '' ? kp.zoom : +this.value); });
+        zn.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); kpSetZoom(this.value === '' ? kp.zoom : +this.value); this.blur(); } });
+    }
+    box.querySelectorAll('.kp-list-only').forEach(function(el) { el.hidden = !isList; });
+    var cb = $('kpCompactBtn'); if (cb) { cb.setAttribute('aria-pressed', kp.compact ? 'true' : 'false'); cb.classList.toggle('active', kp.compact); }
+    var bd = $('kpColsBadge'); if (bd) bd.textContent = kpVisCols().length + '/' + kpAllCols().length;
+    var n = kpActiveFilters().length + (kp.sort.dir ? 1 : 0);
+    var rb = $('kpResetBtn'); if (rb) rb.hidden = !n;
+    var rn = $('kpResetN'); if (rn) rn.textContent = n ? '(' + n + ')' : '';
+}
+function kpSetZoom(z, keepNum) {
+    z = Math.max(0, Math.min(100, Math.round(+z)));
+    if (!isFinite(z)) return;
+    kp.zoom = z; kpSavePrefs();
+    var l = $('tasksFullList'); if (l) l.style.setProperty('--kp-z', String(kpZoomScale(z)));
+    var r = $('kpZoom'); if (r && +r.value !== z) r.value = z;
+    var v = $('kpZoomNum'); if (v && !keepNum && v.value !== String(z)) v.value = z;
+}
+/* ---- всплывающее окно (меню столбца / выбор столбцов) ---- */
+function kpPopEl() {
+    var el = $('kpPop');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'kpPop'; el.className = 'kp-pop'; el.hidden = true; el.setAttribute('role', 'dialog');
+        document.body.appendChild(el);
+        el.addEventListener('click', kpPopClick);
+        el.addEventListener('change', kpPopChange);
+        el.addEventListener('input', kpPopInput);
+    }
+    return el;
+}
+function kpClosePop() {
+    var el = $('kpPop'); if (el) el.hidden = true;
+    if (kp.menu && kp.menu.btn) kp.menu.btn.setAttribute('aria-expanded', 'false');
+    kp.menu = null;
+}
+function kpPlacePop(el, btn) {
+    el.hidden = false;
+    var r = btn.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    el.style.maxHeight = (vh - 16) + 'px';
+    var w = el.offsetWidth, h = el.offsetHeight, top = r.bottom + 4;
+    if (top + h > vh - 8) top = Math.max(8, vh - h - 8);
+    el.style.left = Math.max(8, Math.min(r.left, vw - w - 8)) + 'px';
+    el.style.top = top + 'px';
+    btn.setAttribute('aria-expanded', 'true');
+}
+function kpColValues(col) {
+    var c = kpCtx(), map = {}, list = [];
+    (kp.base || []).forEach(function(t) {
+        var vs = col.vals(t, c); if (!vs.length) vs = [''];
+        var seen = {};
+        vs.forEach(function(v) {
+            if (seen[v]) return; seen[v] = 1;
+            if (!Object.prototype.hasOwnProperty.call(map, v)) { map[v] = { t: v, n: 0 }; list.push(map[v]); }
+            map[v].n++;
+        });
+    });
+    list.sort(function(a, b) {
+        if (!a.t || !b.t) return a.t ? -1 : (b.t ? 1 : 0);
+        return a.t.localeCompare(b.t, 'ru', { numeric: true, sensitivity: 'base' });
+    });
+    return list;
+}
+function kpOpenColMenu(btn) {
+    var id = btn.getAttribute('data-kp-col'), col = kpColById(id);
+    if (!col) return;
+    if (kp.menu && kp.menu.type === 'col' && kp.menu.id === id) { kpClosePop(); return; }
+    kpClosePop();
+    var el = kpPopEl();
+    kp.menu = { type: 'col', id: id, vals: kpColValues(col), btn: btn };
+    el.setAttribute('aria-label', 'Столбец «' + col.label + '»');
+    el.innerHTML = '<div class="kp-pop-title">' + escapeHtml(col.label) + '</div>'
+        + '<button type="button" class="kp-mi" data-act="asc">▲ По возрастанию</button>'
+        + '<button type="button" class="kp-mi" data-act="desc">▼ По убыванию</button>'
+        + '<label class="kp-mi"><input type="checkbox" data-act="nonempty"> Без пропусков</label>'
+        + '<div class="kp-pop-sec">Конкретные значения</div>'
+        + '<input type="search" class="kp-search" placeholder="Поиск значения…" aria-label="Поиск значения" autocomplete="off" spellcheck="false">'
+        + '<div class="kp-vals-act"><button type="button" class="kp-link" data-act="selall">Выбрать все</button><button type="button" class="kp-link" data-act="selnone">Снять все</button></div>'
+        + '<ul class="kp-vals"></ul>'
+        + '<div class="kp-pop-foot"><button type="button" class="kp-tbtn" data-act="clear">Сбросить</button><button type="button" class="kp-tbtn kp-primary" data-act="close">Готово</button></div>';
+    kpSyncColMenu(true);
+    kpPlacePop(el, btn);
+    var s = el.querySelector('.kp-search'); if (s) s.focus({ preventScroll: true });
+}
+function kpSel(id) {
+    var f = kp.filters[id], sel = {};
+    if (f && f.values) Object.keys(f.values).forEach(function(v) { sel[v] = true; });
+    else kp.menu.vals.forEach(function(v) { sel[v.t] = true; });
+    return sel;
+}
+function kpSyncColMenu(rebuild) {
+    var m = kp.menu, el = $('kpPop'); if (!m || m.type !== 'col' || !el) return;
+    var f = kp.filters[m.id] || {}, sel = kpSel(m.id);
+    var ne = el.querySelector('[data-act="nonempty"]'); if (ne) ne.checked = !!f.nonEmpty;
+    el.querySelectorAll('[data-act="asc"],[data-act="desc"]').forEach(function(b) {
+        var d = b.getAttribute('data-act') === 'asc' ? 1 : -1;
+        b.classList.toggle('active', kp.sort.id === m.id && kp.sort.dir === d);
+    });
+    var ul = el.querySelector('.kp-vals');
+    if (rebuild) {
+        ul.innerHTML = m.vals.map(function(v, i) {
+            return '<li><label title="' + escapeHtml(v.t || '(пусто)') + '"><input type="checkbox" data-vi="' + i + '"><span class="kp-vt">' + (v.t ? escapeHtml(v.t) : '<i>(пусто)</i>') + '</span><span class="kp-vn">' + v.n + '</span></label></li>';
+        }).join('') || '<li class="kp-meta">Нет значений</li>';
+    }
+    ul.querySelectorAll('input[data-vi]').forEach(function(cb) { cb.checked = !!sel[m.vals[+cb.getAttribute('data-vi')].t]; });
+}
+function kpSetValues(id, sel) {
+    var all = kp.menu.vals, f = kp.filters[id] || (kp.filters[id] = { nonEmpty: false, values: null });
+    var allOn = all.every(function(v) { return sel[v.t]; });
+    f.values = allOn ? null : sel;
+    if (!f.nonEmpty && !f.values) delete kp.filters[id];
+    kpRerender(); kpSyncColMenu(false);
+}
+function kpMatchingVals() {
+    var el = $('kpPop'), q = el && el.querySelector('.kp-search') ? el.querySelector('.kp-search').value.trim().toLowerCase() : '';
+    return { q: q, hits: kp.menu.vals.filter(function(v) { return !q || (v.t || '(пусто)').toLowerCase().indexOf(q) >= 0; }) };
+}
+function kpColsListHtml() {
+    var ord = kpOrder(), nVis = kpVisCols().length, last = ord.length - 1;
+    return ord.map(function(id, k) {
+        var col = kpColById(id), on = !kp.hidden[id];
+        return '<li class="kp-ci' + (on ? '' : ' off') + '" draggable="true" data-k="' + k + '">'
+            + '<span class="kp-grip" aria-hidden="true">⋮⋮</span>'
+            + '<label><input type="checkbox" data-ck="' + k + '"' + (on ? ' checked' : '') + (on && nVis <= 1 ? ' disabled title="Нужен хотя бы один столбец"' : '') + '><span>' + escapeHtml(col.label) + '</span></label>'
+            + '<button type="button" class="kp-mv" data-k="' + k + '" data-d="-1" aria-label="Выше: ' + escapeHtml(col.label) + '"' + (k === 0 ? ' disabled' : '') + '>↑</button>'
+            + '<button type="button" class="kp-mv" data-k="' + k + '" data-d="1" aria-label="Ниже: ' + escapeHtml(col.label) + '"' + (k === last ? ' disabled' : '') + '>↓</button></li>';
+    }).join('');
+}
+function kpOpenColsPop(btn) {
+    if (kp.menu && kp.menu.type === 'cols') { kpClosePop(); return; }
+    kpClosePop();
+    var el = kpPopEl();
+    kp.menu = { type: 'cols', btn: btn };
+    el.setAttribute('aria-label', 'Столбцы таблицы');
+    el.innerHTML = '<div class="kp-pop-title">Столбцы таблицы</div>'
+        + '<div class="kp-meta">Галочка — показывать столбец. Порядок — перетащите строку или нажмите ↑ ↓.</div>'
+        + '<ul class="kp-cols">' + kpColsListHtml() + '</ul>'
+        + '<div class="kp-pop-foot"><button type="button" class="kp-tbtn" data-act="showall">Показать все</button>'
+        + '<button type="button" class="kp-tbtn" data-act="resetorder">Исходный порядок</button>'
+        + '<button type="button" class="kp-tbtn kp-primary" data-act="close">Готово</button></div>';
+    kpPlacePop(el, btn);
+    kpBindColsDrag(el);
+}
+function kpColsChanged(focusSel) {
+    kpSavePrefs(); kpRerender();
+    var el = $('kpPop'), ul = el && kp.menu && kp.menu.type === 'cols' && el.querySelector('.kp-cols');
+    if (!ul) return;
+    ul.innerHTML = kpColsListHtml();
+    var f = focusSel && ul.querySelector(focusSel);
+    if (f && f.disabled) f = null;
+    if (f) f.focus({ preventScroll: true });
+}
+function kpMoveCol(from, to) {
+    var ord = kpOrder();
+    if (from === to || from < 0 || to < 0 || from >= ord.length || to >= ord.length) return false;
+    var n = ord.splice(from, 1)[0]; ord.splice(to, 0, n); kp.order = ord;
+    return true;
+}
+function kpBindColsDrag(el) {
+    var from = -1;
+    el.addEventListener('dragstart', function(e) { var li = e.target.closest && e.target.closest('.kp-ci'); if (!li) return; from = +li.getAttribute('data-k'); li.classList.add('drag'); try { e.dataTransfer.setData('text/plain', String(from)); e.dataTransfer.effectAllowed = 'move'; } catch (x) {} });
+    el.addEventListener('dragover', function(e) { if (from >= 0 && e.target.closest && e.target.closest('.kp-ci')) e.preventDefault(); });
+    el.addEventListener('drop', function(e) { var li = e.target.closest && e.target.closest('.kp-ci'); if (!li || from < 0) return; e.preventDefault(); if (kpMoveCol(from, +li.getAttribute('data-k'))) kpColsChanged(); from = -1; });
+    el.addEventListener('dragend', function() { from = -1; el.querySelectorAll('.kp-ci.drag').forEach(function(x) { x.classList.remove('drag'); }); });
+}
+function kpPopClick(e) {
+    var m = kp.menu; if (!m) return;
+    var b = e.target.closest('button'); if (!b) return;
+    var act = b.getAttribute('data-act');
+    if (m.type === 'cols') {
+        if (b.classList.contains('kp-mv')) {
+            var k = +b.getAttribute('data-k'), d = +b.getAttribute('data-d');
+            if (kpMoveCol(k, k + d)) kpColsChanged('.kp-mv[data-k="' + (k + d) + '"][data-d="' + d + '"]');
+        } else if (act === 'showall') { kp.hidden = {}; kpColsChanged(); }
+        else if (act === 'resetorder') { kp.order = null; kpColsChanged(); }
+        else if (act === 'close') kpClosePop();
+        return;
+    }
+    var id = m.id;
+    if (act === 'asc' || act === 'desc') {
+        var dir = act === 'asc' ? 1 : -1;
+        kp.sort = (kp.sort.id === id && kp.sort.dir === dir) ? { id: '', dir: 0 } : { id: id, dir: dir };
+        kpClosePop(); kpRerender();
+    } else if (act === 'selall' || act === 'selnone') {
+        var mv = kpMatchingVals(), sel = kpSel(id);
+        if (act === 'selall') { if (mv.q) { sel = {}; mv.hits.forEach(function(v) { sel[v.t] = true; }); } else m.vals.forEach(function(v) { sel[v.t] = true; }); }
+        else if (mv.q) mv.hits.forEach(function(v) { delete sel[v.t]; });
+        else sel = {};
+        kpSetValues(id, sel);
+    } else if (act === 'clear') {
+        delete kp.filters[id];
+        if (kp.sort.id === id) kp.sort = { id: '', dir: 0 };
+        var s = $('kpPop').querySelector('.kp-search'); if (s) { s.value = ''; kpPopInput({ target: s }); }
+        kpRerender(); kpSyncColMenu(false);
+    } else if (act === 'close') kpClosePop();
+}
+function kpPopChange(e) {
+    var m = kp.menu, t = e.target; if (!m || !t) return;
+    if (m.type === 'cols' && t.hasAttribute('data-ck')) {
+        var k = +t.getAttribute('data-ck'), id = kpOrder()[k];
+        if (t.checked) delete kp.hidden[id];
+        else if (kpVisCols().length > 1) { kp.hidden[id] = true; delete kp.filters[id]; if (kp.sort.id === id) kp.sort = { id: '', dir: 0 }; }
+        kpColsChanged('input[data-ck="' + k + '"]');
+        return;
+    }
+    if (m.type !== 'col') return;
+    if (t.getAttribute('data-act') === 'nonempty') {
+        var f = kp.filters[m.id] || (kp.filters[m.id] = { nonEmpty: false, values: null });
+        f.nonEmpty = !!t.checked;
+        if (!f.nonEmpty && !f.values) delete kp.filters[m.id];
+        kpRerender(); kpSyncColMenu(false);
+    } else if (t.hasAttribute('data-vi')) {
+        var sel = kpSel(m.id), v = m.vals[+t.getAttribute('data-vi')].t;
+        if (t.checked) sel[v] = true; else delete sel[v];
+        kpSetValues(m.id, sel);
+    }
+}
+function kpPopInput(e) {
+    var t = e.target; if (!t || !t.classList || !t.classList.contains('kp-search')) return;
+    var q = t.value.trim().toLowerCase(), el = $('kpPop');
+    el.querySelectorAll('.kp-vals li').forEach(function(li) {
+        var lb = li.querySelector('label'); if (!lb) return;
+        li.hidden = !!q && (lb.getAttribute('title') || '').toLowerCase().indexOf(q) < 0;
+    });
+}
+/* обрезка и меню шапки: перехватываем раньше, чем клик по строке откроет проверку */
+function kpBindList(list) {
+    if (list._kpBound) return;
+    list._kpBound = true;
+    list.addEventListener('click', function(e) {
+        var t = e.target; if (!t || !t.closest) return;
+        var ob = t.closest('[data-kp-open]');
+        if (ob && list.contains(ob)) {
+            e.preventDefault(); e.stopPropagation();
+            var k = ob.getAttribute('data-kp-open');
+            if (kp.open[k]) delete kp.open[k]; else kp.open[k] = true;
+            kpRerender();
+            return;
+        }
+        var hb = t.closest('.kp-hbtn');
+        if (hb && list.contains(hb)) { e.preventDefault(); e.stopPropagation(); kpOpenColMenu(hb); }
+    }, true);
+}
+document.addEventListener('mousedown', function(e) {
+    if (!kp.menu) return;
+    var t = e.target, pop = $('kpPop');
+    if (pop && pop.contains(t)) return;
+    if (t.closest && (t.closest('.kp-hbtn') || t.closest('#kpColsBtn'))) return;
+    kpClosePop();
+});
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && kp.menu) { var b = kp.menu.btn; kpClosePop(); if (b && document.contains(b)) b.focus(); }
+});
+document.addEventListener('click', function(e) {
+    var a = e.target && e.target.closest && e.target.closest('#panel-tasks .trk-empty-reset');
+    if (a) { e.preventDefault(); kpResetFilters(); }
+});
+window.addEventListener('resize', function() { if (kp.menu) kpClosePop(); });
 /* Баллы ТБ из листа «Карта проверок» (tasks.map_scores_json): «ББ 1,0 · ЦЧБ 1,5» */
 var TRK_MAP_BANKS = ['ББ', 'ВВБ', 'ДВБ', 'МБ', 'ПБ', 'СЗБ', 'СИБ', 'СРБ', 'УБ', 'ЦЧБ', 'ЮЗБ'];
 function trkMapScores(t) {
@@ -1541,64 +1991,10 @@ function renderTasksFull() {
         var _savedCols = parseInt(localStorage.getItem('tracker_tsk_cols'), 10);
         if (_savedCols >= 1 && _savedCols <= 5) state.tskGridCols = _savedCols;
     } catch (e) {}
-    var dept = $('tskDeptFilter') ? ($('tskDeptFilter').value || '') : '';
-    trkSyncCuratorOptions($('tskCuratorFilter'));
-    var curator = $('tskCuratorFilter') ? ($('tskCuratorFilter').value || '') : '';
-    var sort = $('tskSortSelect') ? ($('tskSortSelect').value || 'deadline_asc') : 'deadline_asc';
-    var mode = state.tskViewMode || 'all';
-
+    /* Фильтры панели (банк, куратор, карман, тип, направление, поиск, статус) убраны:
+       фильтрация и сортировка — из шапки столбцов таблицы (kpApply). */
+    var sort = 'deadline_asc';
     var tasks = state.tasks.slice();
-    if (dept) tasks = tasks.filter(function(t) { return _taskMatchesDept(t, dept); });
-    if (curator) {
-        tasks = tasks.filter(function(t) {
-            var tc = (t.curator || 'нет');
-            return tc === curator;
-        });
-    }
-
-    // Направление (розница / корпоратив), выбор хранится в браузере
-    if (state.tskDir == null) { try { state.tskDir = localStorage.getItem('tracker_tsk_dir') || ''; } catch (e) { state.tskDir = ''; } }
-    if (state.tskDir) tasks = tasks.filter(function(t) { return (t.task_type || '') === state.tskDir; });
-    _tskDirMark();
-
-    // 13.11: фильтр «Карман» — варианты из проверок выбранного направления
-    var _pf = $('tskPocketFilter'), pocket = _pf ? (_pf.value || '') : '';
-    if (_pf) {
-        var _pSeen = {}, _pOpts = [];
-        (state.tasks || []).forEach(function(t) {
-            if (state.tskDir && (t.task_type || '') !== state.tskDir) return;
-            var p = String(t.pocket || '').trim();
-            if (p && !_pSeen[p]) { _pSeen[p] = 1; _pOpts.push(p); }
-        });
-        _pOpts.sort(function(a, b) { return a.toLowerCase().localeCompare(b.toLowerCase(), 'ru'); });
-        if (pocket && pocket !== '__none__' && !_pSeen[pocket]) _pOpts.unshift(pocket);
-        var _pKey = _pOpts.join('\u0001');
-        if (_pf._optsKey !== _pKey) {
-            _pf._optsKey = _pKey;
-            var _ph = '<option value="">Карман</option>';
-            _pOpts.forEach(function(p) { _ph += '<option value="' + escapeHtml(p) + '">' + escapeHtml(p) + '</option>'; });
-            _ph += '<option value="__none__">— без кармана</option>';
-            _pf.innerHTML = _ph;
-            _pf.value = pocket;
-        }
-    }
-    if (pocket === '__none__') tasks = tasks.filter(function(t) { return !String(t.pocket || '').trim(); });
-    else if (pocket) tasks = tasks.filter(function(t) { return String(t.pocket || '').trim() === pocket; });
-
-    // Фильтр «Тип» (АП / Другое / не указан) — отдельный список рядом с «Банки», «Куратор ЦА», «Карман»
-    var atypeF = $('tskTypeFilter') ? ($('tskTypeFilter').value || '') : '';
-    if (atypeF === '__none__') tasks = tasks.filter(function(t) { return !String(t.audit_type || '').trim(); });
-    else if (atypeF) tasks = tasks.filter(function(t) { return String(t.audit_type || '').trim() === atypeF; });
-
-    if (mode === 'planning') tasks = tasks.filter(function(t) { return t.status === 'planning'; });
-    else if (mode === 'approved') tasks = tasks.filter(function(t) { return t.status === 'approved'; });
-    else if (mode === 'active') tasks = tasks.filter(function(t) { return t.status === 'active'; });
-    else if (mode === 'done') tasks = tasks.filter(function(t) { return t.status === 'done'; });
-    else if (mode === 'cancelled') tasks = tasks.filter(function(t) { return t.status === 'cancelled'; });
-    else if (mode === 'attention') {
-        var _ac = (typeof window.__trkAttentionCount === 'function') ? window.__trkAttentionCount() : { byId: {} };
-        tasks = tasks.filter(function(t) { return !!_ac.byId[t.id]; });
-    }
 
     function statusRank(t) {
         if (t.status === 'cancelled') return 5;
@@ -1633,7 +2029,10 @@ function renderTasksFull() {
         return 0;
     });
 
-    if (!tasks.length) { list.innerHTML = '<div class="dict-empty trk-empty">Нет проверок по фильтру · <a href="#" class="trk-empty-reset">сбросить фильтры</a></div>'; return; }
+    tasks = kpApply(tasks);
+    var _isList = (state.tskView || 'list') === 'list';
+    kpRenderTools(_isList);
+    if (!tasks.length && !_isList) { list.innerHTML = '<div class="dict-empty trk-empty">Нет проверок по фильтру · <a href="#" class="trk-empty-reset">сбросить фильтры</a></div>'; return; }
     var html = '';
     tasks.forEach(function(t) { html += taskCardRowGrid(t); });
     // PATCH 1.0.9: три режима — плитка / компактно / список
@@ -1645,7 +2044,10 @@ function renderTasksFull() {
     if (_view === 'list') {
         // Список: dict-item как на Справочниках, но в N колонках
         var _listHtml = trkMapTableHtml(tasks);
-        list.className = 'dict-list tasks-list-view kp-wrap';
+        var _sT = list.scrollTop, _sL = list.scrollLeft, _wasTable = !!list.querySelector('.kp-table');
+        list.className = 'dict-list tasks-list-view kp-wrap' + (kp.compact ? ' kp-compact' : '');
+        list.style.setProperty('--kp-z', String(kpZoomScale(kp.zoom)));
+        kpBindList(list);
         list.removeAttribute('data-cols');
         list.removeAttribute('data-auto-cols');
         list.style.removeProperty('grid-template-columns');
@@ -1654,6 +2056,7 @@ function renderTasksFull() {
         list.style.maxHeight = 'none';
         list.style.display = 'block';
         list.innerHTML = _listHtml;
+        if (_wasTable) { list.scrollTop = _sT; list.scrollLeft = _sL; }
         bindTaskCardActions(list, '.dict-item');
         try {
             var _sInpL = $('tskSearchInput');
@@ -5274,20 +5677,8 @@ function renderEmpDayModal(d) {
 /* ============================================================
    ФИЛЬТРЫ ЗАДАЧ
    ============================================================ */
-on('tskDeptFilter', 'change', renderTasksFull);
-on('tskCuratorFilter', 'change', renderTasksFull);
-on('tskPocketFilter', 'change', renderTasksFull);
-on('tskTypeFilter', 'change', renderTasksFull);
-on('tskSortSelect', 'change', renderTasksFull);
-(function() {
-    var seg = $('tskDirSeg'); if (!seg) return;
-    seg.addEventListener('click', function(ev) {
-        var b = ev.target.closest('button[data-v]'); if (!b) return;
-        state.tskDir = b.getAttribute('data-v');
-        try { localStorage.setItem('tracker_tsk_dir', state.tskDir); } catch (e) {}
-        renderTasksFull();
-    });
-})();
+/* Фильтры панели «Карты проверок» убраны — фильтры в шапке таблицы (блок KP_COLS) */
+
 
 on('tskGridCols', 'change', function() {
     var v = parseInt(this.value, 10) || 3;
@@ -5376,7 +5767,6 @@ setupSegmented('sumTaskRowMode', state.sumTaskRowMode || 'full', function(mode) 
     try { localStorage.setItem('tracker_sum_row_mode', mode); } catch (e) {}
     if (state.summaryIsGrid && state.summary) renderSummaryGrid();
 });
-setupSegmented('tskViewMode', state.tskViewMode, function(mode) { state.tskViewMode = mode; renderTasksFull(); });
 
 /* ============================================================
    СТАРТ
