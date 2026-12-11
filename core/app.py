@@ -4156,6 +4156,87 @@ def create_app():
     # ============================================================
     # API: TASK CARD
     # ============================================================
+    # ---------- Карта проверок: загрузка листа «Карта проверок» из banks_by_season.xlsx ----------
+    import audit_map_import as _amap
+    try:
+        _amap.ensure_columns(db)
+    except Exception as _e:
+        print(f'[INIT] audit map columns: {_e}')
+
+    def _amap_upload():
+        """(user, name, raw) или (None, None, ответ с ошибкой). Только администратор, .xlsx до 10 МБ."""
+        u = current_user(db)
+        if (u or {}).get('role') != 'admin':
+            return None, None, (jsonify({'success': False, 'error': 'Загружать карту может только администратор'}), 403)
+        lim = 10 * 1024 * 1024
+        if request.content_length and request.content_length > lim + 256 * 1024:
+            return None, None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
+        f = request.files.get('file')
+        if not f or not f.filename:
+            return None, None, (jsonify({'success': False, 'error': 'Файл не выбран'}), 400)
+        name = Path(f.filename.replace('\\', '/')).name[:255]
+        if Path(name).suffix.lower() != '.xlsx':
+            return None, None, (jsonify({'success': False, 'error': 'Нужен файл .xlsx'}), 400)
+        raw = f.stream.read(lim + 1)
+        if len(raw) > lim:
+            return None, None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
+        return u, name, raw
+
+    def _amap_plan(raw):
+        rows, warns = _amap.read_rows(raw)
+        plan = _amap.build_plan(db, rows)
+        plan['warnings'] = warns + plan['warnings']
+        return plan
+
+    def _amap_public(plan):
+        """План для окна: без служебных map_*-полей, только то, что показываем."""
+        out = []
+        for it in plan['items']:
+            if it['action'] == 'same':
+                continue
+            out.append({'row': it['row'], 'name': it['name'], 'action': it['action'],
+                        'match': it.get('match', ''), 'fields': sorted(it.get('fields') or {}),
+                        'add_deps': len(it.get('add_deps') or []), 'conflicts': it.get('conflicts') or []})
+        return out
+
+    @app.route('/api/tracker/map/import/inspect', methods=['POST'])
+    @login_required
+    def api_map_import_inspect():
+        """Шаг 1: что изменится. БД не меняется."""
+        u, name, raw = _amap_upload()
+        if u is None:
+            return raw
+        try:
+            plan = _amap_plan(raw)
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
+                        'items': _amap_public(plan), 'warnings': plan['warnings'][:200]})
+
+    @app.route('/api/tracker/map/import', methods=['POST'])
+    @login_required
+    def api_map_import():
+        """Шаг 2: план строится заново по тому же файлу и выполняется в одной транзакции."""
+        u, name, raw = _amap_upload()
+        if u is None:
+            return raw
+        try:
+            plan = _amap_plan(raw)
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        try:
+            res = _amap.apply_plan(db, plan)
+        except Exception as e:
+            print(f'[map_import] {type(e).__name__}: {e}')
+            return jsonify({'success': False, 'error': 'Не удалось сохранить карту в базу'}), 500
+        _audit(db, u, 'import', 'audit_map', name, {
+            'name': name, 'summary': plan['summary'], 'created': res['created'],
+            'filled': [{'id': it['task_id'], 'fields': it['fields'], 'add_deps': it['add_deps']}
+                       for it in plan['items'] if it['action'] == 'update'][:300]})
+        return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
+                        'created': len(res['created']), 'updated': len(res['updated']),
+                        'warnings': plan['warnings'][:200]})
+
     @app.route('/api/tracker/task/card', methods=['GET'])
     @login_required
     @permission_required('tab.summary')

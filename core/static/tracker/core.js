@@ -974,14 +974,14 @@ function trkMapTableHtml(tasks) {
     /* Столбец «Комментарий» — только администратору (сервер и так отдаёт остальным пустой folder) */
     var showCmt = !!(state.currentUser && state.currentUser.role === 'admin');
     var h = '<table class="kp-table"><thead><tr>'
-        + '<th>Проверка</th><th>Карман</th><th>Тип</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th>Срок</th><th class="kp-th-wrap">Длительность этапа</th>' + (showCmt ? '<th>Комментарий</th>' : '') + '<th class="kp-th-wrap">Итоговый документ</th>'
+        + '<th>№</th><th>Проверка</th><th>Напр.</th><th>Карман</th><th>Тип</th><th>КМ</th><th>Куратор ЦА</th><th>Руководитель</th><th>Участники</th><th>Статус</th><th class="kp-th-wrap">Статус АП</th><th>Срок</th><th class="kp-th-wrap">План. заверш.</th><th class="kp-th-wrap">Длительность этапа</th><th>Баллы ТБ</th>' + (showCmt ? '<th>Комментарий</th>' : '') + '<th class="kp-th-wrap">Итоговый документ</th>'
         + (canDel ? '<th></th>' : '') + '</tr></thead><tbody>';
     tasks.forEach(function(t) {
         var sv = t.status || 'active';
         var isOther = (t.task_kind || 'audit') === 'other';
         var lead = t.lead_department
             ? '<span title="' + escapeHtml(depName(t.lead_department) + (t.lead_employee ? ' → ' + empName(t.lead_employee) : '')) + '">' + escapeHtml(depAbbr(t.lead_department)) + '</span>'
-            : '<span class="kp-muted">—</span>';
+            : (t.map_lead_tb ? '<span class="kp-maptxt" title="Из таблицы, банка нет в справочнике">' + escapeHtml(t.map_lead_tb) + '</span>' : '<span class="kp-muted">—</span>');
         var partIds = (t.department_ids || []).filter(function(d) { return d !== t.lead_department; });
         var parts = partIds.map(depAbbr);
         var cur = (t.curator && t.curator !== 'нет') ? escapeHtml(t.curator) : '<span class="kp-warn">не указан</span>';
@@ -1007,15 +1007,20 @@ function trkMapTableHtml(tasks) {
             ? prs.map(function(p) { return formatDateShort(p.start) + '–' + formatDateShort(p.end); }).join(' + ')
             : (t.start_date ? formatDateShort(t.start_date) : '') + (t.start_date && t.deadline ? ' → ' : '') + (t.deadline ? formatDateShort(t.deadline) : '');
         h += '<tr class="dict-item kp-row st-' + escapeHtml(sv) + (t.overdue ? ' kp-row--overdue' : '') + '" data-id="' + escapeHtml(t.id) + '">'
+            + '<td class="kp-no">' + (t.map_no ? escapeHtml(t.map_no) : '<span class="kp-muted">—</span>') + '</td>'
             + '<td class="kp-name"><span class="dict-item-name">' + nm + '</span>' + sub + '</td>'
+            + '<td class="kp-dir" title="' + escapeHtml(t.task_type || 'не указано') + '">' + (t.task_type === 'корпоративная' ? 'К' : (t.task_type === 'розничная' ? 'Р' : '<span class="kp-muted">—</span>')) + '</td>'
             + '<td class="kp-pocket kp-pocket-plain">' + (pk ? escapeHtml(pk) : '<span class="kp-muted">—</span>') + '</td>'
-            + '<td class="kp-type">' + (atype ? escapeHtml(atype) : '<span class="kp-muted">—</span>') + '</td>'
+            + '<td class="kp-type">' + (atype ? escapeHtml(atype) : '<span class="kp-muted">—</span>') + (t.map_activity && t.map_activity !== atype ? '<div class="kp-sub">' + escapeHtml(t.map_activity) + '</div>' : '') + '</td>'
             + '<td class="kp-km">' + (km ? escapeHtml(km) : '<span class="kp-muted">—</span>') + '</td>'
             + '<td class="kp-cur">' + cur + '</td><td class="kp-lead">' + lead + '</td>'
-            + '<td class="kp-parts"' + (partIds.length ? ' title="' + escapeHtml(partIds.map(depName).join(', ')) + '"' : '') + '>' + (parts.length ? escapeHtml(parts.join(', ')) : '<span class="kp-muted">—</span>') + '</td>'
+            + '<td class="kp-parts"' + (partIds.length ? ' title="' + escapeHtml(partIds.map(depName).join(', ')) + '"' : '') + '>' + (parts.length ? escapeHtml(parts.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : '<span class="kp-muted">—</span>')) + '</td>'
             + '<td><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(stMap[sv] || sv) + '</span></td>'
+            + '<td class="kp-mapst">' + (t.map_status ? escapeHtml(t.map_status) : '<span class="kp-muted">—</span>') + '</td>'
             + '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(term || '—') + '</td>'
+            + '<td class="kp-planend">' + (t.map_plan_end ? escapeHtml(t.map_plan_end) : '<span class="kp-muted">—</span>') + '</td>'
             + '<td class="kp-days">' + (days === null ? '<span class="kp-muted">—</span>' : days + ' дн.') + '</td>'
+            + '<td class="kp-scores">' + trkMapScoresHtml(t) + '</td>'
             + (showCmt ? '<td class="kp-comment">' + cmtHtml + '</td>' : '')
             + '<td class="kp-fdoc">' + fdoc + '</td>'
             + (canDel ? '<td class="dict-actions"><button class="dict-action-btn danger" data-act="delete" title="Удалить">🗑</button></td>' : '')
@@ -1023,6 +1028,126 @@ function trkMapTableHtml(tasks) {
     });
     return h + '</tbody></table>';
 }
+/* Баллы ТБ из листа «Карта проверок» (tasks.map_scores_json): «ББ 1,0 · ЦЧБ 1,5» */
+var TRK_MAP_BANKS = ['ББ', 'ВВБ', 'ДВБ', 'МБ', 'ПБ', 'СЗБ', 'СИБ', 'СРБ', 'УБ', 'ЦЧБ', 'ЮЗБ'];
+function trkMapScores(t) {
+    try { var o = JSON.parse((t && t.map_scores_json) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; }
+}
+function trkMapScoresHtml(t) {
+    var o = trkMapScores(t);
+    var ks = TRK_MAP_BANKS.filter(function(b) { return typeof o[b] === 'number' && o[b]; });
+    Object.keys(o).forEach(function(b) { if (ks.indexOf(b) < 0 && typeof o[b] === 'number' && o[b]) ks.push(b); });
+    if (!ks.length) return '<span class="kp-muted">—</span>';
+    return ks.map(function(b) { return '<span class="kp-score">' + escapeHtml(b) + '&nbsp;' + String(o[b].toFixed(1)).replace('.', ',') + '</span>'; }).join(' ');
+}
+window.trkMapScores = trkMapScores;
+/* Кураторы ЦА: к фиксированному списку добавляем значения, которые уже есть у задач (из загрузки карты) */
+function trkSyncCuratorOptions(sel) {
+    if (!sel || sel.tagName !== 'SELECT') return;
+    var have = {};
+    Array.prototype.forEach.call(sel.options, function(o) { have[o.value] = 1; });
+    var add = {};
+    (state.tasks || []).forEach(function(t) { var c = String(t.curator || '').trim(); if (c && !have[c]) add[c] = 1; });
+    var cur = sel.value;
+    Object.keys(add).sort(function(a, b) { return a.localeCompare(b, 'ru'); }).forEach(function(c) {
+        var o = document.createElement('option'); o.value = c; o.textContent = c;
+        var last = sel.querySelector('option[value="нет"]');
+        sel.insertBefore(o, last || null);
+    });
+    sel.value = cur;
+}
+window.trkSyncCuratorOptions = trkSyncCuratorOptions;
+
+/* ---------- Загрузка листа «Карта проверок» (только администратор) ---------- */
+var _mapImp = { file: null, busy: false };
+var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'куратор ЦА', lead_department: 'руководитель', audit_type: 'тип' };
+function _mapImpStatus(msg, kind) {
+    var el = $('mapImportStatus'); if (!el) return;
+    el.textContent = msg || ''; el.className = 'map-imp-status' + (kind ? ' ' + kind : '');
+}
+function openMapImport() {
+    var m = $('mapImportModal'); if (!m) return;
+    _mapImp.file = null;
+    var f = $('mapImportFile'); if (f) f.value = '';
+    $('mapImportFileName').textContent = 'Выберите файл .xlsx с листом «Карта проверок»';
+    $('mapImportPlan').innerHTML = '';
+    $('mapImportGo').disabled = true;
+    _mapImpStatus('');
+    m.classList.add('active');
+}
+function _mapImpForm() { var fd = new FormData(); fd.append('file', _mapImp.file); return fd; }
+function _mapImpPlanHtml(r) {
+    var s = r.summary || {};
+    var h = '<div class="map-imp-sum">Строк в файле: <b>' + (s.rows || 0) + '</b> · новых проверок: <b>' + (s.create || 0)
+        + '</b> · дополнить: <b>' + (s.update || 0) + '</b> · без изменений: <b>' + (s.same || 0) + '</b>'
+        + (s.conflicts ? ' · расхождений: <b>' + s.conflicts + '</b>' : '') + '</div>';
+    var items = r.items || [];
+    if (items.length) {
+        h += '<table class="map-imp-tbl"><thead><tr><th>Стр.</th><th>Проверка</th><th>Что произойдёт</th></tr></thead><tbody>';
+        items.forEach(function(it) {
+            var what;
+            if (it.action === 'create') what = '<span class="map-imp-new">новая</span>';
+            else {
+                var parts = [];
+                if (it.fields.length) parts.push('заполнить: ' + it.fields.map(function(f) { return MAP_FIELD_LABELS[f] || f; }).join(', '));
+                if (it.add_deps) parts.push('добавить участников: ' + it.add_deps);
+                if (!parts.length) parts.push('обновить данные карты');
+                what = '<span class="map-imp-upd">совпала (' + escapeHtml(it.match) + ')</span> ' + escapeHtml(parts.join('; '));
+            }
+            (it.conflicts || []).forEach(function(c) {
+                what += '<div class="map-imp-conf">' + escapeHtml(MAP_FIELD_LABELS[c.field] || c.field) + ': в трекере «' + escapeHtml(c.tracker) + '», в файле «' + escapeHtml(c.file) + '», остаётся как в трекере</div>';
+            });
+            h += '<tr><td>' + it.row + '</td><td>' + escapeHtml(it.name) + '</td><td>' + what + '</td></tr>';
+        });
+        h += '</tbody></table>';
+    }
+    if ((r.warnings || []).length) {
+        h += '<details class="map-imp-warn"><summary>Предупреждения: ' + r.warnings.length + '</summary><ul>'
+            + r.warnings.map(function(w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('') + '</ul></details>';
+    }
+    return h;
+}
+function _mapImpInspect() {
+    if (!_mapImp.file || _mapImp.busy) return;
+    _mapImp.busy = true; _mapImpStatus('Читаю файл…'); $('mapImportGo').disabled = true; $('mapImportPlan').innerHTML = '';
+    apiJson('/api/tracker/map/import/inspect', { method: 'POST', body: _mapImpForm(), label: 'Чтение карты' })
+        .then(function(r) {
+            _mapImp.busy = false;
+            if (!r || !r.success) { _mapImpStatus('❌ ' + ((r && r.error) || 'Не удалось прочитать файл'), 'err'); return; }
+            $('mapImportPlan').innerHTML = _mapImpPlanHtml(r);
+            var n = (r.summary.create || 0) + (r.summary.update || 0);
+            $('mapImportGo').disabled = !n;
+            _mapImpStatus(n ? 'Проверьте изменения и нажмите «Загрузить».' : 'Карта в трекере уже совпадает с файлом.', n ? '' : 'ok');
+        })
+        .catch(function(e) { _mapImp.busy = false; _mapImpStatus('❌ ' + ((e && e.message) || 'Ошибка запроса'), 'err'); });
+}
+function _mapImpApply() {
+    if (!_mapImp.file || _mapImp.busy) return;
+    _mapImp.busy = true; $('mapImportGo').disabled = true; _mapImpStatus('Загружаю…');
+    apiJson('/api/tracker/map/import', { method: 'POST', body: _mapImpForm(), label: 'Загрузка карты' })
+        .then(function(r) {
+            _mapImp.busy = false;
+            if (!r || !r.success) { _mapImpStatus('❌ ' + ((r && r.error) || 'Не удалось загрузить'), 'err'); $('mapImportGo').disabled = false; return; }
+            _mapImpStatus('✅ Загружено: новых ' + r.created + ', дополнено ' + r.updated + '.', 'ok');
+            $('mapImportPlan').innerHTML = '';
+            notify('✅ Карта проверок загружена: новых ' + r.created + ', дополнено ' + r.updated, 'success');
+            if (typeof window.__trkRefreshAll === 'function') window.__trkRefreshAll();
+        })
+        .catch(function(e) { _mapImp.busy = false; $('mapImportGo').disabled = false; _mapImpStatus('❌ ' + ((e && e.message) || 'Ошибка запроса'), 'err'); });
+}
+document.addEventListener('click', function(e) {
+    var t = e.target; if (!t || !t.closest) return;
+    if (t.closest('#mapImportBtn')) { openMapImport(); return; }
+    if (t.closest('#mapImportGo')) { _mapImpApply(); return; }
+});
+document.addEventListener('change', function(e) {
+    if (!e.target || e.target.id !== 'mapImportFile') return;
+    var f = e.target.files && e.target.files[0];
+    if (!f) return;
+    _mapImp.file = f;
+    $('mapImportFileName').textContent = f.name;
+    _mapImpInspect();
+});
 function _trkPocketBadge(t, opts) {
     opts = opts || {};
     if (!t) return '';
@@ -1412,6 +1537,7 @@ function renderTasksFull() {
         if (_savedCols >= 1 && _savedCols <= 5) state.tskGridCols = _savedCols;
     } catch (e) {}
     var dept = $('tskDeptFilter') ? ($('tskDeptFilter').value || '') : '';
+    trkSyncCuratorOptions($('tskCuratorFilter'));
     var curator = $('tskCuratorFilter') ? ($('tskCuratorFilter').value || '') : '';
     var sort = $('tskSortSelect') ? ($('tskSortSelect').value || 'deadline_asc') : 'deadline_asc';
     var mode = state.tskViewMode || 'all';
@@ -3409,6 +3535,7 @@ function openTaskModal(task, forceKind) {
     g('task_completed_at', (task && task.completed_at) || '');
     g('task_folder', (task && task.folder) || '');
     g('task_order_ref', (task && task.order_ref) || '');
+    trkSyncCuratorOptions($('task_curator'));
     g('task_curator', (task && task.curator) || '');
     var _curEl0 = $('task_curator');
     if (_curEl0) _curEl0.classList.remove('lead-invalid');

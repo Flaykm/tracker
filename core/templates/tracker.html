@@ -297,6 +297,9 @@
                 <button data-mode="cancelled">Отменена</button>
                 <button data-mode="attention" class="tsk-attention-btn" title="Проблемные проверки">🚨 Проблемные</button>
             </div>
+            {% if current_user and current_user.role == 'admin' %}
+            <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
+            {% endif %}
             {% if P.get('action.task.create') %}
             <button class="dict-add-btn" id="addTaskBtn2">➕ Новая</button>
             {% endif %}
@@ -563,6 +566,19 @@
     <div class="modal-actions">
         <button class="btn btn-primary" id="saveTeamBtn">💾 Сохранить</button>
         <button class="btn btn-secondary" data-close="teamModal">Закрыть</button>
+    </div>
+</div></div>
+<div class="modal" id="mapImportModal"><div class="modal-content map-imp-box" role="dialog" aria-modal="true" aria-labelledby="mapImportTitle">
+    <h2 id="mapImportTitle">Загрузка карты проверок</h2>
+    <label class="map-imp-drop" id="mapImportDrop">
+        <input type="file" id="mapImportFile" accept=".xlsx" hidden>
+        <span id="mapImportFileName">Выберите файл .xlsx с листом «Карта проверок»</span>
+    </label>
+    <div class="map-imp-status" id="mapImportStatus" aria-live="polite"></div>
+    <div class="map-imp-plan" id="mapImportPlan"></div>
+    <div class="modal-actions">
+        <button class="btn btn-secondary" type="button" data-close="mapImportModal">Закрыть</button>
+        <button class="btn btn-primary" type="button" id="mapImportGo" disabled>Загрузить</button>
     </div>
 </div></div>
 <div class="modal" id="taskKindModal"><div class="modal-content" style="max-width:420px;">
