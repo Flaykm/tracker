@@ -46,8 +46,11 @@ v1.13: «Таблица текущих проектов» показываетс
 «Сохранить» (с подтверждением), вместе с правками и новыми строками, рейтинг пересчитывается; квартал,
 у которого удалены все проекты, получает 0. Поля правки без рамок и без подсказок кварталов, растут по высоте
 под текст. На графике рейтинга банки с 0 баллов не показываются («Итог за год» — с 0 во всех кварталах).
+v1.14: график рейтинга не меняет размеров, когда часть банков скрыта: колонка подписей по ширине
+всех банков, пустые строки добивают высоту, место под легенду кварталов зарезервировано — ось X
+и ползунок кварталов остаются на месте.
 """
-__version__ = '1.13'
+__version__ = '1.14'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
 import copy
@@ -2057,7 +2060,10 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-title{font-size:1.25rem;font-weight:700;color:var(--trk-text)}',
       '#panel-rating .rt-meta{font-size:12px;color:var(--trk-meta)}',
       '#panel-rating .rt-card{background:var(--trk-card-bg);border:1px solid var(--trk-card-border);border-radius:var(--trk-radius,16px);padding:18px 22px}',
-      '#panel-rating .rt-chart{display:grid;grid-template-columns:max-content 1fr;column-gap:12px;row-gap:6px;align-items:center;padding-right:14px}',
+      '#panel-rating .rt-chart{position:relative;display:grid;grid-template-columns:max-content 1fr;column-gap:12px;row-gap:6px;align-items:center;padding-right:14px}',
+      '#panel-rating .rt-sizer{height:0;overflow:hidden;visibility:hidden;pointer-events:none}',
+      '#panel-rating .rt-ph-legend{visibility:hidden}',
+      '#panel-rating .rt-empty-over{position:absolute;left:0;right:0;top:40%;transform:translateY(-50%);pointer-events:none}',
       '#panel-rating .rt-bank{font-weight:600;color:var(--trk-text);text-align:right;white-space:nowrap;font-size:13px}',
       '#panel-rating .rt-track{position:relative;height:24px;border-left:1px solid var(--trk-meta)}',
       '#panel-rating .rt-grid{position:absolute;top:-3px;bottom:-3px;width:0;border-left:1px dashed var(--trk-card-border)}',
@@ -3111,8 +3117,14 @@ function renderBars(){
     var grid = ticks.slice(1).map(function(t){ return '<div class="rt-grid" style="left:' + (t / top * 100) + '%"></div>'; }).join('');
     var html = '', qOrder = m.yearQs.slice().reverse();  // кварталы года слева направо: от раннего к позднему
     html += '<div class="rt-chart' + (yearMode ? ' rt-year' : '') + '">';
-    html += '<div class="rt-ylabel">Банк</div><div></div>';
-    if (!rows.length) html += '<div></div><div class="rt-empty">' + (yearMode ? 'Нет баллов за ' + esc(m.year) + ' год' : 'Нет баллов за выбранный квартал') + '</div>';
+    // v1.14: размеры графика не зависят от числа показанных банков (нулевые скрыты):
+    // ширина колонки подписей — по всем банкам (скрытый «замер»), пустые строки добивают высоту до числа всех банков,
+    // легенда кварталов резервирует место и в режиме квартала — оси и ползунок кварталов не сдвигаются
+    var allBanks = (d.rows || []).map(function(r){ return r.bank; });
+    html += '<div class="rt-ylabel">Банк<div class="rt-sizer" aria-hidden="true">' + allBanks.map(function(b){
+        return '<div class="rt-bank">' + esc(b) + '<span class="rt-rank rt-rank-in rt-rank-w">00</span></div>';
+    }).join('') + '</div></div><div></div>';
+    if (!rows.length) html += '<div class="rt-empty rt-empty-over">' + (yearMode ? 'Нет баллов за ' + esc(m.year) + ' год' : 'Нет баллов за выбранный квартал') + '</div>';
     if (yearMode) rows.forEach(function(r){
         var w = Math.max(0, r.v) / top * 100, place = fmtPlace(r.rank), minW = r.n * SEG_MIN;
         var segs = qOrder.map(function(qi, qn){
@@ -3135,11 +3147,12 @@ function renderBars(){
             '<span class="rt-rank' + (wide ? ' rt-rank-w' : '') + '">' + esc(place) + '</span></div>' +
             '<span class="rt-val" style="left:max(' + (wide ? 34 : 24) + 'px, ' + w + '%)">' + (yearMode ? esc(String(r.v)) : fmt(r.v)) + '</span></div>';
     });
+    for (var ph = rows.length; ph < allBanks.length; ph++) html += '<div class="rt-bank rt-ph"></div><div class="rt-track rt-ph">' + grid + '</div>';
     html += '<div></div><div class="rt-axis">' + ticks.map(function(t){
         return '<span class="rt-tick" style="left:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
     }).join('') + '</div>';
     html += '<div></div><div class="rt-axis-label">' + (yearMode ? 'Сумма рангов' : 'Количество баллов') + '</div>';
-    if (yearMode && rows.length) html += '<div></div><div class="rl-legend ry-legend">' + qOrder.map(function(qi, qn){
+    if (m.yearQs.length) html += '<div></div><div class="rl-legend ry-legend' + (yearMode && rows.length ? '' : ' rt-ph-legend') + '"' + (yearMode && rows.length ? '' : ' aria-hidden="true"') + '>' + qOrder.map(function(qi, qn){
         return '<span><i class="ry-q' + qn + '"></i>' + esc(m.qs[qi]) + '</span>';
     }).join('') + '</div>';
     html += '</div>';
