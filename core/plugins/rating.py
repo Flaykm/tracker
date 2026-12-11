@@ -53,8 +53,15 @@ v1.15: окно правки рейтинга (карандаш) открыва�
 только его: численность и рейтинг ТБ в две строки, банки по горизонтали. Кнопка «Все кварталы» и режим
 «Итог за год» показывают все кварталы в той же раскладке (квартал — группа из двух строк); добавление,
 переименование и удаление кварталов — только там.
+v1.16: график «Количество текущих проектов ТБ» считается по карте проверок трекера (audit_map_import.calc_load):
+нагрузка = «Загрузка ТБ» проверки × коэффициент «Статус АП» (Проверка и В работе — 1, Подготовка — 0,7,
+Реализация — 0,5, остальные — 0); «руководитель» — по проверкам, где ТБ руководитель, «участник» — остальное;
+«Загрузка нормативная» = общая нагрузка / численность ТБ последнего квартала (rating_staff). Считается при
+каждом запросе /data (и при «unchanged»), поэтому правки карты видны при следующем открытии вкладки.
+Лист «Вовлечённость и загрузка ТБ.ПР» больше не загружается, правка графика (карандаш) убрана;
+выгрузка этого элемента пишет рассчитанные значения.
 """
-__version__ = '1.15'
+__version__ = '1.16'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
 import copy
@@ -88,6 +95,7 @@ STAFF_BY_Q_LABEL = 'Численность по кварталам'
 DEFAULT_STAFF = (('ББ', 4), ('ВВБ', 9), ('ДВБ', 5), ('МБ', 6), ('ПБ', 8), ('СЗБ', 7), ('СИБ', 8),
                  ('СРБ', 8), ('УБ', 8), ('ЦЧБ', 6), ('ЮЗБ', 8))
 PARTS = ('scores', 'load', 'projects', 'staff')
+UPLOAD_PARTS = ('scores', 'projects', 'staff')  # v1.16: «load» считается по карте проверок и из файла не загружается
 PART_LABELS = {'scores': 'Рейтинг ТБ', 'load': 'Количество текущих проектов ТБ',
                'projects': 'Таблица текущих проектов', 'staff': 'Штатная численность'}
 MAX_QUARTERS = 200
@@ -1023,6 +1031,29 @@ def _read_db(db, stt):
             'edited_at': _fmt_ts(stt.get('edited_at')), 'edited_by': stt.get('edited_by') or ''}
 
 
+def _map_load(db):
+    """v1.16: данные графика «Количество текущих проектов ТБ» из карты проверок (см. docstring модуля)."""
+    try:
+        import audit_map_import as amap
+        c = amap.calc_load(db)
+        banks = list(amap.tb_banks.ABBRS)
+    except Exception as e:
+        print('[rating] map load: %s: %s' % (type(e).__name__, e))
+        return {'rows': [], 'source': 'map', 'error': 'Не удалось посчитать нагрузку по карте проверок'}
+    q = db.query_one('SELECT name FROM rating_quarters ORDER BY pos LIMIT 1')
+    staff = {}
+    if q:
+        staff = {r['bank']: r['value'] for r in db.query('SELECT bank, value FROM rating_staff WHERE quarter=?', (q['name'],))}
+    banks += sorted(b for b in c['total'] if b not in banks)
+    rows = []
+    for i, b in enumerate(banks):
+        tot, lead = c['total'].get(b, 0.0), c['lead'].get(b, 0.0)
+        n = staff.get(b)
+        norm = tot / n if isinstance(n, (int, float)) and n > 0 else None
+        rows.append({'pos': i, 'bank': b, 'lead': round(lead, 6), 'member': round(tot - lead, 6), 'norm': norm})
+    return {'rows': rows, 'source': 'map', 'tasks': c['tasks'], 'quarter': q['name'] if q else ''}
+
+
 def _load(db, force=False):
     """Данные активной загрузки из БД с кешем в памяти по номеру версии.
     force=True (кнопка «Обновить») перечитывает БД мимо кеша, но не чаще FORCE_MIN_GAP.
@@ -1737,12 +1768,12 @@ def register(app, db, hooks):
             if known and not refresh:
                 stt = _state(db)  # дешёвая проверка: только номер версии
                 if _has_data(stt) and str(stt['version']) == known:
-                    out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')),
+                    out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')), load=_map_load(db),
                                source_file=stt.get('file_name') or '', activated_by=stt.get('activated_by') or '',
                                edited_at=_fmt_ts(stt.get('edited_at')), edited_by=stt.get('edited_by') or '')
                     return jsonify(out)
             data = _load(db, force=refresh)
-            out.update(quarters=data['quarters'], rows=data['rows'], load=data.get('load'),
+            out.update(quarters=data['quarters'], rows=data['rows'], load=_map_load(db),
                        projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
                        source_file=data['source_file'], activated_by=data['activated_by'],
                        edited_at=data['edited_at'], edited_by=data['edited_by'],
@@ -1781,7 +1812,7 @@ def register(app, db, hooks):
         return [{'key': k, 'label': PART_LABELS[k], 'ok': parsed[k]['data'] is not None, 'sheet': parsed[k]['sheet'],
                  'error': parsed[k]['error'],
                  'summary': _part_summary(k, parsed[k]['data']) if parsed[k]['data'] is not None else ''}
-                for k in PARTS]
+                for k in PARTS if k in UPLOAD_PARTS]
 
     @app.route('/api/plugins/rating/upload/inspect', methods=['POST'])
     def _rating_upload_inspect():
@@ -1812,7 +1843,7 @@ def register(app, db, hooks):
             return err
         name, raw = got
         sel = request.form.get('parts')
-        selected = None if sel is None else [p for p in sel.split(',') if p in PARTS]
+        selected = list(UPLOAD_PARTS) if sel is None else [p for p in sel.split(',') if p in UPLOAD_PARTS]
         try:
             parsed = _parse(raw)
             data = _select(parsed, selected)
@@ -1908,7 +1939,8 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/edit/load', methods=['POST'])
     def _rating_edit_load():
-        return _edit_route('cells', _apply_load, 'load', 'Менять данные загрузки ТБ может только администратор')
+        return jsonify({'success': False, 'error': 'Количество текущих проектов ТБ считается по карте проверок: '
+                                                   'правьте «Статус АП» и «Загрузку ТБ» в карте'}), 400
 
     @app.route('/api/plugins/rating/edit/projects', methods=['POST'])
     def _rating_edit_projects():
@@ -1967,7 +1999,8 @@ def register(app, db, hooks):
         if not parts:
             return jsonify({'success': False, 'error': 'Выберите, что выгрузить'}), 400
         try:
-            raw = _export_book(parts, _load(db), _export_templates())
+            data = dict(_load(db), load=_map_load(db))  # v1.16: нагрузка ТБ — рассчитанная по карте
+            raw = _export_book(parts, data, _export_templates())
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 404
         except Exception as e:
@@ -2126,6 +2159,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-drop-text{font-weight:600}',
       '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
       '#panel-rating .rt-upload-status.err{color:var(--ui-err, #e74c3c)}',
+      '#panel-rating .rl-src{grid-column:1/-1;margin-top:4px;font-size:11px;color:var(--trk-meta);text-align:center}',
       '#panel-rating .rl-chart{display:grid;grid-template-columns:auto max-content minmax(0,1fr);column-gap:6px}',
       '#panel-rating .rl-ylabel{writing-mode:vertical-rl;transform:rotate(180deg);text-align:center;font-size:12px;color:var(--trk-meta);align-self:end;height:300px}',
       '#panel-rating .rl-yticks{position:relative;min-width:22px;height:300px;margin-top:28px}',
@@ -3184,7 +3218,7 @@ function renderLoad(){
         var lead = Number(r.lead) || 0, member = Number(r.member) || 0;
         return { bank: r.bank, lead: lead, member: member, total: lead + member, norm: isNum(r.norm) ? r.norm : null };
     }).sort(function(a, b){ return b.total - a.total || a.bank.localeCompare(b.bank, 'ru'); });
-    if (!rows.length) { box.innerHTML = '<div class="rt-empty">Нет данных о проектах</div>'; return; }
+    if (!rows.length) { box.innerHTML = '<div class="rt-empty">Нет данных о проверках</div>'; return; }
     var H = 300;
     var max = Math.max(0, rows[0].total);
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
@@ -3228,6 +3262,9 @@ function renderLoad(){
     html += '<div class="rl-legend"><span><i style="background:var(--ui-forest, #2563eb)"></i>В качестве руководителя</span>' +
         '<span><i style="background:var(--ui-lime, #14b8a6)"></i>В качестве участника</span>' +
         (hasNorm ? '<span><i class="rl-lg-line"></i>Загрузка нормативная</span>' : '') + '</div>';
+    if (L.source === 'map') html += '<div class="rl-src" title="Загрузка ТБ × этап по «Статус АП»: Проверка и В работе — 1; Подготовка — 0,7; Реализация — 0,5; остальные статусы не учитываются.' +
+        (L.quarter ? ' Нормативная — на численность за «' + esc(L.quarter) + '».' : '') + '">По карте проверок: учтено проверок — ' + (L.tasks || 0) +
+        '. Этапы: Проверка и В работе ×1, Подготовка ×0,7, Реализация ×0,5</div>';
     html += '</div>';
     box.innerHTML = html;
     drawLoadLine();
@@ -3278,7 +3315,8 @@ function applyData(d, force){
     var changed = force || !st.data || d.version !== st.version || d.file_error !== st.data.file_error;
     if (changed) stopProjEdit();  // новые данные: несохранённые правки таблицы к ним не относятся
     st.data = d; st.version = d.version || '';
-    if (changed) { renderChart(); renderLoad(); renderProjects(); }
+    if (changed) { renderChart(); renderProjects(); }
+    renderLoad();  // нагрузка по карте проверок приходит при каждом запросе
     renderMeta();
 }
 function load(force){
@@ -3294,6 +3332,7 @@ function load(force){
                     ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data'].forEach(function(k){
                         if (k in d) st.data[k] = d[k]; else delete st.data[k];
                     });
+                    if (d.load) { st.data.load = d.load; renderLoad(); }
                     renderMeta();
                 } else st.again = true;
                 return;
@@ -3331,9 +3370,8 @@ function refreshNow(){
 var ICON_DOWNLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';
 var ICON_EDIT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>';
 var CARD_TOOLS = [
-    { box: 'ratingScoresTools', kind: 'scores', name: 'рейтинг ТБ' },
-    { box: 'ratingLoadTools', kind: 'load', name: 'количество текущих проектов ТБ' }
-];
+    { box: 'ratingScoresTools', kind: 'scores', name: 'рейтинг ТБ' }
+];  // v1.16: «Количество текущих проектов ТБ» считается по карте проверок, правки графика нет
 function canEdit(){ var d = st.data; return !!(d && d.can_edit && !d.file_error); }
 /* рейтинг можно создать с нуля: правка доступна и когда данных ещё нет */
 function canEditRating(){ var d = st.data; return !!(d && d.can_edit && (!d.file_error || d.no_data)); }
@@ -4091,7 +4129,7 @@ document.addEventListener('keydown', function(e){
 
 /* Автоопроса нет: данные запрашиваются при первом открытии вкладки (в т.ч. после перезагрузки
    страницы) и по кнопке «Обновить». Повторный переход на вкладку показывает уже полученные данные. */
-function activate(){ if (!st.data) load(true); }
+function activate(){ load(!st.data); }  // при каждом открытии: дешёвая проверка версии + свежая нагрузка по карте
 window.__trkRatingRender = { activate: activate };
 
 document.addEventListener('click', function(e){

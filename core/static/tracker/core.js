@@ -575,6 +575,7 @@ function loadState() {
         if (!d.success) throw new Error(d.error || 'Ошибка загрузки');
         state.employees = d.employees || [];
         state.tasks = d.tasks || [];
+        state.mapStatuses = d.map_statuses || null;
         state.log = d.log || [];
         state.emoji = d.emoji || [];
         state.palette = d.palette || [];
@@ -1096,6 +1097,16 @@ var KP_COLS = [
       vals: function(t) { var sv = t.status || 'active'; return [KP_ST[sv] || sv]; },
       sort: function(t) { return [0, KP_ST_RANK[t.status || 'active'] || 9]; },
       cell: function(t) { var sv = t.status || 'active'; return '<td class="kp-status"><span class="task-card-badge status-' + escapeHtml(sv) + '">' + escapeHtml(KP_ST[sv] || sv) + '</span></td>'; } },
+    /* «Статус АП» — этап из файла карты (tasks.map_status), по нему считается нагрузка ТБ; выбор — только из статусов файла */
+    { id: 'mapst', label: 'Статус АП',
+      vals: function(t) { var m = kpFlat(t.map_status); return m ? [m] : []; },
+      sort: function(t) { return [t.map_status ? 0 : 2, kpMapStRank(t.map_status)]; },
+      cell: function(t) {
+          var m = String(t.map_status || '').trim(), ed = hasPerm('action.task.edit');
+          var k = TRK_LOAD_K[m.toLowerCase()];
+          var inner = m ? '<span class="kp-mapst" title="' + escapeHtml(m + (k ? ' — коэффициент нагрузки ' + String(k).replace('.', ',') : ' — в нагрузке ТБ не учитывается')) + '">' + escapeHtml(m) + '</span>' : kpMuted();
+          return '<td class="kp-mapst-td">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП»">' + inner + '</button>' : inner) + '</td>';
+      } },
     { id: 'term', label: 'Срок',
       vals: function(t) { var s = kpTerm(t); return s ? [s] : []; },
       sort: function(t) { return kpStrKey(t.deadline || t.start_date); },
@@ -1124,10 +1135,13 @@ var KP_COLS = [
           return '<td class="kp-parts"' + (ids.length ? ' title="' + escapeHtml(ids.map(c.full).join(', ')) + '"' : '') + '>'
               + (p.length ? escapeHtml(p.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : kpMuted())) + '</td>';
       } },
-    { id: 'scores', label: 'Баллы ТБ',
+    { id: 'scores', label: 'Загрузка ТБ',
       vals: function(t) { return kpScoreBanks(t); },
       sort: function(t) { var o = trkMapScores(t) || {}, s = 0; Object.keys(o).forEach(function(b) { if (typeof o[b] === 'number') s += o[b]; }); return s ? [0, s] : [2, 0]; },
-      cell: function(t) { return '<td class="kp-scores">' + trkMapScoresHtml(t) + '</td>'; } },
+      cell: function(t) {
+          var h = trkMapScoresHtml(t);
+          return '<td class="kp-scores">' + (hasPerm('action.task.edit') ? '<button type="button" class="kp-edit" data-kp-edit="scores" title="Изменить «Загрузку ТБ»">' + h + '</button>' : h) + '</td>';
+      } },
     /* «Комментарий» — то же поле, что «📁 Комментарии» в окне проверки (tasks.folder); только администратору */
     { id: 'comment', label: 'Комментарий', admin: true,
       vals: function(t) { var f = kpFlat(t.folder); return f ? [f.length > 80 ? f.slice(0, 80) + '…' : f] : []; },
@@ -1153,7 +1167,11 @@ function kpColById(id) { return KP_COLS.find(function(c) { return c.id === id; }
 function kpOrder() {
     var all = kpAllCols().map(function(c) { return c.id; });
     var ord = (kp.order || []).filter(function(id) { return all.indexOf(id) >= 0; });
-    all.forEach(function(id) { if (ord.indexOf(id) < 0) ord.push(id); });
+    all.forEach(function(id, i) {
+        if (ord.indexOf(id) >= 0) return;
+        var prev = i ? ord.indexOf(all[i - 1]) : -1;  // новый столбец — сразу за своим соседом из исходного порядка
+        ord.splice(prev + 1, 0, id);
+    });
     return ord;
 }
 function kpVisCols() {
@@ -1463,6 +1481,116 @@ function kpPopInput(e) {
         li.hidden = !!q && (lb.getAttribute('title') || '').toLowerCase().indexOf(q) < 0;
     });
 }
+/* ---- правка «Статус АП» и «Загрузки ТБ» прямо в таблице карты ---- */
+var TRK_LOAD_K = { 'проверка': 1, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1 };
+var KP_MAPST_ORDER = ['подготовка', 'проверка', 'в работе', 'оценка', 'реализация', 'завершено', 'отмена'];
+function kpMapStRank(v) { var i = KP_MAPST_ORDER.indexOf(String(v || '').trim().toLowerCase()); return i < 0 ? 99 : i; }
+/* выбрать можно только статусы, которые приходили из файла карты */
+function kpMapStatuses() {
+    var seen = {};
+    /* список с сервера: все статусы из загруженных файлов, даже если сейчас ни у одной проверки такого нет */
+    (state.mapStatuses || []).forEach(function(m) { m = String(m || '').trim(); if (m && !seen[m.toLowerCase()]) seen[m.toLowerCase()] = m; });
+    (state.tasks || []).forEach(function(t) { var m = String(t.map_status || '').trim(); if (m && !seen[m.toLowerCase()]) seen[m.toLowerCase()] = m; });
+    return Object.keys(seen).map(function(k) { return seen[k]; })
+        .sort(function(a, b) { return kpMapStRank(a) - kpMapStRank(b) || a.localeCompare(b, 'ru'); });
+}
+function kpEdClose() { var el = $('kpEdPop'); if (el) el.remove(); }
+function kpEdPlace(el, anchor) {
+    if (!anchor) return;
+    var r = anchor.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    el.style.left = '0px'; el.style.top = '0px';
+    var w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = Math.max(6, Math.min(r.left, vw - w - 6)) + 'px';
+    el.style.top = (r.bottom + h + 6 <= vh ? r.bottom + 4 : Math.max(6, r.top - h - 4)) + 'px';
+}
+function kpEdSave(t, body, el) {
+    body.id = t.id;
+    var btns = el.querySelectorAll('button'); Array.prototype.forEach.call(btns, function(b) { b.disabled = true; });
+    var msg = el.querySelector('.kp-ed-msg'); if (msg) { msg.textContent = 'Сохраняю…'; msg.className = 'kp-ed-msg'; }
+    apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), label: 'Сохранение' })
+        .then(function(r) {
+            if (!r || !r.success) throw new Error((r && r.error) || 'Не удалось сохранить');
+            (state.tasks || []).forEach(function(x) { if (x.id === t.id) { x.map_status = r.map_status; x.map_scores_json = r.map_scores_json; } });
+            kpEdClose(); kpRerender();
+            if (r.changed) notify('✅ Сохранено', 'success');
+        })
+        .catch(function(e) {
+            Array.prototype.forEach.call(btns, function(b) { b.disabled = false; });
+            if (msg) { msg.textContent = '❌ ' + ((e && e.message) || 'Ошибка'); msg.className = 'kp-ed-msg err'; }
+        });
+}
+function kpOpenEditor(btn) {
+    var tr = btn.closest('tr[data-id]'); if (!tr) return;
+    var id = tr.getAttribute('data-id'), kind = btn.getAttribute('data-kp-edit');
+    var t = (state.tasks || []).find(function(x) { return x.id === id; }); if (!t) return;
+    kpEdClose(); kpTipHide(); kpClosePop();
+    var el = document.createElement('div');
+    el.id = 'kpEdPop'; el.className = 'kp-ed-pop'; el.setAttribute('role', 'dialog');
+    el.setAttribute('data-id', id); el.setAttribute('data-kind', kind);
+    var title = escapeHtml(String(t.name || '').slice(0, 90));
+    if (kind === 'mapst') {
+        var cur = String(t.map_status || '').trim(), list = kpMapStatuses();
+        el.setAttribute('aria-label', 'Статус АП');
+        el.innerHTML = '<div class="kp-ed-h">Статус АП</div><div class="kp-ed-sub">' + title + '</div>'
+            + (list.length ? '<div class="kp-ed-opts">' + list.map(function(m) {
+                var k = TRK_LOAD_K[m.toLowerCase()];
+                return '<button type="button" class="kp-ed-opt' + (m === cur ? ' on' : '') + '" data-v="' + escapeHtml(m) + '">' + escapeHtml(m)
+                    + '<span>' + (k ? '×' + String(k).replace('.', ',') : 'не учит.') + '</span></button>';
+            }).join('') + '</div>' : '<div class="kp-ed-sub">Статусов нет: загрузите карту проверок из файла</div>')
+            + '<div class="kp-ed-msg"></div>';
+        el.addEventListener('click', function(e) {
+            var o = e.target.closest && e.target.closest('.kp-ed-opt'); if (!o) return;
+            var v = o.getAttribute('data-v');
+            if (v === cur) { kpEdClose(); return; }
+            kpEdSave(t, { map_status: v }, el);
+        });
+    } else {
+        var o = trkMapScores(t), banks = TRK_MAP_BANKS.slice();
+        Object.keys(o).forEach(function(b) { if (banks.indexOf(b) < 0) banks.push(b); });
+        el.setAttribute('aria-label', 'Загрузка ТБ');
+        el.innerHTML = '<div class="kp-ed-h">Загрузка ТБ</div><div class="kp-ed-sub">' + title + '</div><div class="kp-ed-grid">'
+            + banks.map(function(b) {
+                var v = typeof o[b] === 'number' && o[b] ? String(o[b]).replace('.', ',') : '';
+                return '<label><span>' + escapeHtml(b) + '</span><input type="text" inputmode="decimal" data-b="' + escapeHtml(b) + '" value="' + escapeHtml(v) + '" placeholder="—"></label>';
+            }).join('') + '</div><div class="kp-ed-msg"></div>'
+            + '<div class="kp-ed-act"><button type="button" class="kp-tbtn" data-ed="cancel">Отмена</button><button type="button" class="kp-tbtn kp-ed-ok" data-ed="save">Сохранить</button></div>';
+        var save = function() {
+            var sc = {}, bad = '';
+            Array.prototype.forEach.call(el.querySelectorAll('input[data-b]'), function(i) {
+                var raw = i.value.trim().replace(',', '.'); i.classList.remove('bad');
+                if (!raw) return;
+                var n = Number(raw);
+                if (!isFinite(n) || n < 0 || n > 100) { i.classList.add('bad'); bad = bad || i.getAttribute('data-b'); return; }
+                sc[i.getAttribute('data-b')] = n;
+            });
+            var msg = el.querySelector('.kp-ed-msg');
+            if (bad) { msg.textContent = bad + ': нужно число от 0 до 100'; msg.className = 'kp-ed-msg err'; return; }
+            kpEdSave(t, { scores: sc }, el);
+        };
+        el.addEventListener('click', function(e) {
+            var b = e.target.closest && e.target.closest('[data-ed]'); if (!b) return;
+            if (b.getAttribute('data-ed') === 'save') save(); else kpEdClose();
+        });
+        el.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+    }
+    el._openedAt = Date.now();  // прокрутка в первые мгновения (подвод ячейки к экрану, фокус) окно не закрывает
+    document.body.appendChild(el);
+    kpEdPlace(el, btn);
+    var f = el.querySelector('input') || el.querySelector('.kp-ed-opt.on') || el.querySelector('button');
+    if (f) { try { f.focus({ preventScroll: true }); } catch (e) { f.focus(); } }
+}
+document.addEventListener('mousedown', function(e) {
+    var el = $('kpEdPop'); if (!el || el.contains(e.target)) return;
+    if (e.target.closest && e.target.closest('[data-kp-edit]')) return;
+    kpEdClose();
+});
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape' && $('kpEdPop')) kpEdClose(); });
+window.addEventListener('resize', kpEdClose);
+document.addEventListener('scroll', function(e) {
+    var el = $('kpEdPop'); if (!el || el.contains(e.target)) return;
+    if (Date.now() - (el._openedAt || 0) < 400) { kpEdPlace(el, document.querySelector('.kp-row[data-id="' + el.getAttribute('data-id') + '"] [data-kp-edit="' + el.getAttribute('data-kind') + '"]')); return; }
+    kpEdClose();
+}, true);
 /* обрезка и меню шапки: перехватываем раньше, чем клик по строке откроет проверку */
 function kpBindList(list) {
     if (list._kpBound) return;
@@ -1479,7 +1607,9 @@ function kpBindList(list) {
             return;
         }
         var hb = t.closest('.kp-hbtn');
-        if (hb && list.contains(hb)) { e.preventDefault(); e.stopPropagation(); kpOpenColMenu(hb); }
+        if (hb && list.contains(hb)) { e.preventDefault(); e.stopPropagation(); kpOpenColMenu(hb); return; }
+        var eb = t.closest('[data-kp-edit]');
+        if (eb && list.contains(eb)) { e.preventDefault(); e.stopPropagation(); kpOpenEditor(eb); }
     }, true);
 }
 document.addEventListener('mousedown', function(e) {
@@ -1542,7 +1672,7 @@ document.addEventListener('mouseout', function(e) {
     if (kpTip.cell) kpTipLater();
 });
 document.addEventListener('scroll', function(e) { if (kpTip.cell && !(kpTip.el && kpTip.el.contains(e.target))) kpTipHide(); }, true);
-/* Баллы ТБ из листа «Карта проверок» (tasks.map_scores_json): «ББ 1,0 · ЦЧБ 1,5» */
+/* «Загрузка ТБ» из листа «Карта проверок» (tasks.map_scores_json): «ББ 1,0 · ЦЧБ 1,5» */
 var TRK_MAP_BANKS = ['ББ', 'ВВБ', 'ДВБ', 'МБ', 'ПБ', 'СЗБ', 'СИБ', 'СРБ', 'УБ', 'ЦЧБ', 'ЮЗБ'];
 function trkMapScores(t) {
     try { var o = JSON.parse((t && t.map_scores_json) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; }

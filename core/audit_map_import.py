@@ -15,6 +15,10 @@
     хранятся в колонках map_* и при каждой загрузке берутся из файла.
   * Статус трекера ставится из файла только у новых задач.
   * Банк из файла, которого нет в справочнике, добавляется в справочник (core/tb_banks.py).
+  * «Статус АП» хранится в единой записи (canon_status: «отмена» -> «Отмена»). Выбрать в трекере
+    можно только статус, который уже есть у проверок, то есть пришёл из файла (statuses()).
+  * calc_load() — нагрузка ТБ по карте для графика «Количество текущих проектов ТБ» (rating.py):
+    «Загрузка ТБ» (map_scores_json) × коэффициент этапа из «Статус АП» (LOAD_COEF).
 """
 import io
 import json
@@ -38,6 +42,10 @@ HEADERS = (('номер', 'no'), ('направление', 'direction'), ('ти
 STATUS_DONE = ('завершено', 'завершена', 'завершен')
 STATUS_CANCEL = ('отмена', 'отменено', 'отменена')
 MAX_ROWS = 5000
+# Коэффициент этапа для нагрузки ТБ: «Статус АП» -> множитель. Другие статусы в нагрузку не входят.
+LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1.0}
+# порядок статусов в списке выбора; неизвестные — после них по алфавиту
+STATUS_ORDER = ('подготовка', 'проверка', 'в работе', 'оценка', 'реализация', 'завершено', 'отмена')
 
 
 def _norm(v):
@@ -82,6 +90,105 @@ def ensure_columns(db):
         if c not in cols:
             db.exec('ALTER TABLE tasks ADD COLUMN %s %s' % (c, ddl))
             print('[INIT] tasks.%s добавлено' % c)
+    # «Статус АП» из прежних загрузок: «отмена» и «Отмена» — один статус
+    fix = [(canon_status(r['map_status']), r['id']) for r in db.query("SELECT id, map_status FROM tasks WHERE map_status<>''")
+           if canon_status(r['map_status']) != r['map_status']]
+    if fix:
+        with db.transaction() as tx:
+            for v, tid in fix:
+                tx.exec('UPDATE tasks SET map_status=? WHERE id=?', (v, tid))
+        print('[INIT] «Статус АП» приведён к единой записи у %d проверок' % len(fix))
+    # список статусов для выбора: при первом запуске берётся из уже загруженных проверок
+    if db.get_setting(STATUSES_KEY) is None:
+        remember_statuses(db, [r['map_status'] for r in db.query("SELECT DISTINCT map_status FROM tasks WHERE map_status<>''")])
+
+
+def canon_status(v):
+    """Единая запись статуса: лишние пробелы убраны, «отмена» -> «Отмена» (строчная первая буква -> прописная)."""
+    s = re.sub(r'\s+', ' ', str(v if v is not None else '')).strip()
+    return s[:1].upper() + s[1:] if s[:1].islower() else s
+
+
+def _status_rank(v):
+    k = _norm(v)
+    return (STATUS_ORDER.index(k), '') if k in STATUS_ORDER else (len(STATUS_ORDER), k)
+
+
+STATUSES_KEY = 'audit_map.statuses'   # settings: все статусы АП, встречавшиеся в загруженных файлах карты
+
+
+def _saved_statuses(db):
+    try:
+        v = json.loads(db.get_setting(STATUSES_KEY) or '[]')
+        return [canon_status(x) for x in v if canon_status(x)] if isinstance(v, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def remember_statuses(db, vals):
+    """Добавляет статусы файла в список выбора. Список только растёт: статус не пропадает,
+    когда его сменили у последней проверки, иначе вернуть прежнее значение было бы нельзя."""
+    seen = {_norm(x): x for x in _saved_statuses(db)}
+    n = len(seen)
+    for v in vals:
+        v = canon_status(v)
+        if v:
+            seen.setdefault(_norm(v), v)
+    if len(seen) != n or db.get_setting(STATUSES_KEY) is None:
+        db.set_setting(STATUSES_KEY, json.dumps(sorted(seen.values(), key=_status_rank), ensure_ascii=False))
+
+
+def statuses(db):
+    """Статусы АП, которые можно выбрать: все, что приходили из файлов карты (settings),
+    плюс те, что сейчас есть у проверок."""
+    seen = {}
+    for v in _saved_statuses(db):
+        seen.setdefault(_norm(v), v)
+    for r in db.query("SELECT DISTINCT map_status FROM tasks WHERE map_status<>''"):
+        v = canon_status(r['map_status'])
+        seen.setdefault(_norm(v), v)
+    return sorted(seen.values(), key=_status_rank)
+
+
+def load_coef(status):
+    return LOAD_COEF.get(_norm(status), 0.0)
+
+
+def scores_of(js):
+    """map_scores_json -> {банк: число}; битый JSON — пусто."""
+    try:
+        o = json.loads(js) if js else {}
+    except (TypeError, ValueError):
+        return {}
+    return {str(b): float(x) for b, x in (o.items() if isinstance(o, dict) else ())
+            if isinstance(x, (int, float)) and not isinstance(x, bool) and x}
+
+
+def calc_load(db):
+    """Нагрузка ТБ по карте проверок, как формулы листа «Вовлечённость и загрузка ТБ.ПР»:
+      общая[банк]        = Σ «Загрузка ТБ»[банк] × коэффициент статуса АП по всем проверкам;
+      руководитель[банк] = то же только по проверкам, где банк — руководитель (lead_department,
+                           если пусто — первый банк из «Отв. ТБ» файла);
+      участник = общая − руководитель.
+    -> {'lead': {банк: x}, 'total': {банк: x}, 'tasks': число учтённых проверок}"""
+    deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
+    lead, total, n = {}, {}, 0
+    for r in db.query("SELECT lead_department, map_lead_tb, map_status, map_scores_json FROM tasks "
+                      "WHERE map_scores_json<>'' AND map_status<>''"):
+        k = load_coef(r['map_status'])
+        sc = scores_of(r['map_scores_json'])
+        if not k or not sc:
+            continue
+        n += 1
+        lb = deps.get(r['lead_department'] or '') or ''
+        if not lb:
+            ab, _rest = split_banks(r['map_lead_tb'])
+            lb = ab[0] if ab else ''
+        for b, x in sc.items():
+            total[b] = total.get(b, 0.0) + x * k
+            if b == lb:
+                lead[b] = lead.get(b, 0.0) + x * k
+    return {'lead': lead, 'total': total, 'tasks': n}
 
 
 def split_banks(text):
@@ -160,7 +267,7 @@ def read_rows(raw):
             rows.append({'row': n, 'no': _txt(g('no')), 'direction': _txt(g('direction')),
                          'activity': _txt(g('activity')), 'pocket': _txt(g('pocket')),
                          'responsible': _txt(g('responsible')), 'name': name[:200],
-                         'status': _txt(g('status')), 'lead': _txt(g('lead')),
+                         'status': canon_status(_txt(g('status'))), 'lead': _txt(g('lead')),
                          'participants': _txt(g('participants')), 'plan_end': _txt(g('plan_end')),
                          'scores': scores})
         if not rows:
@@ -318,4 +425,5 @@ def apply_plan(db, plan, now=None):
             for d in it['add_deps']:
                 tx.exec('INSERT OR IGNORE INTO task_departments (task_id, department_id, share) VALUES (?,?,100)',
                         (tid, d))
+    remember_statuses(db, [(it.get('map') or {}).get('map_status') for it in plan['items']])
     return {'created': created, 'updated': updated, 'new_banks': [b['name'] for b in plan.get('new_banks') or []]}

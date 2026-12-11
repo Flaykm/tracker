@@ -11639,3 +11639,28 @@ body:not(.trk-theme-light) .kp-pop { background:#1f2326; color:var(--trk-text, #
 .kp-tip[hidden] { display:none; }
 #tasksFullList .kp-cut .kp-tail { white-space:nowrap; }
 #tasksFullList.kp-wrap { padding-bottom:64px; }  /* круглая кнопка «+» не закрывает последнюю строку */
+
+/* v1.16: правка «Статус АП» и «Загрузки ТБ» в таблице карты */
+#tasksFullList .kp-table td.kp-mapst-td { white-space:nowrap; }
+.kp-mapst { display:inline-block; padding:0 6px; border-radius:4px; background:var(--trk-chip-bg, rgba(0,137,123,.10)); font-size:.85em; }
+.kp-edit { all:unset; cursor:pointer; display:block; border-radius:4px; outline-offset:2px; }
+.kp-edit:hover { background:rgba(127,127,127,.12); }
+.kp-edit:focus-visible { outline:2px solid var(--ui-forest, #2563eb); }
+.kp-ed-pop { position:fixed; z-index:2000; min-width:220px; max-width:360px; padding:10px 12px; border-radius:8px;
+  background:var(--trk-card-bg, #fff); color:inherit; border:1px solid rgba(127,127,127,.35); box-shadow:0 8px 24px rgba(0,0,0,.22); font-size:13px; }
+body.dark .kp-ed-pop, [data-theme="dark"] .kp-ed-pop { background:var(--trk-card-bg, #1f2328); }
+.kp-ed-h { font-weight:600; margin-bottom:2px; }
+.kp-ed-sub { font-size:11px; opacity:.7; margin-bottom:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kp-ed-opts { display:flex; flex-direction:column; gap:3px; }
+.kp-ed-opt { display:flex; justify-content:space-between; gap:12px; padding:4px 8px; border-radius:5px; border:1px solid transparent; background:none; color:inherit; cursor:pointer; text-align:left; font:inherit; }
+.kp-ed-opt span { opacity:.6; font-size:11px; }
+.kp-ed-opt:hover { background:rgba(127,127,127,.12); }
+.kp-ed-opt.on { border-color:var(--ui-forest, #2563eb); font-weight:600; }
+.kp-ed-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:4px 8px; }
+.kp-ed-grid label { display:flex; align-items:center; gap:4px; }
+.kp-ed-grid label span { width:34px; font-size:12px; }
+.kp-ed-grid input { width:48px; padding:2px 4px; border:1px solid rgba(127,127,127,.45); border-radius:4px; background:transparent; color:inherit; font:inherit; }
+.kp-ed-grid input.bad { border-color:#d33; }
+.kp-ed-msg { font-size:11px; min-height:14px; margin-top:6px; }
+.kp-ed-msg.err { color:#d33; }
+.kp-ed-act { display:flex; justify-content:flex-end; gap:6px; margin-top:4px; }

@@ -1641,6 +1641,7 @@ def create_app():
             'success': True,
             'employees': data['employees'],
             'tasks': tasks,
+            'map_statuses': _amap.statuses(db),
             'log': data['log'],
             'log_truncated': log_truncated,
             'log_days_used': log_days,
@@ -4232,6 +4233,60 @@ def create_app():
                         'created': len(res['created']), 'updated': len(res['updated']),
                         'new_banks': res.get('new_banks') or [],
                         'warnings': plan['warnings'][:200]})
+
+    @app.route('/api/tracker/map/task', methods=['POST'])
+    @login_required
+    @permission_required('action.task.edit')
+    def api_map_task_edit():
+        """Правка полей карты у одной проверки: «Статус АП» (только статус, который уже есть у проверок,
+        то есть пришёл из файла) и/или «Загрузка ТБ» ({банк: число}, пусто или 0 — банк не участвует).
+        Следующая загрузка карты из файла снова заменит эти поля значениями файла."""
+        body = request.get_json(silent=True, force=True) or {}
+        tid = str(body.get('id') or '').strip()
+        row = db.query_one('SELECT id, name, map_status, map_scores_json FROM tasks WHERE id=?', (tid,)) if tid else None
+        if not row:
+            return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
+        sets, before, after = {}, {}, {}
+        if 'map_status' in body:
+            v = _amap.canon_status(body.get('map_status'))
+            if v:
+                allowed = {_amap._norm(x): x for x in _amap.statuses(db)}
+                if _amap._norm(v) not in allowed:
+                    return jsonify({'success': False, 'error': 'Статус «%s» не встречается в карте проверок' % v[:60]}), 400
+                v = allowed[_amap._norm(v)]
+            if v != (row['map_status'] or ''):
+                sets['map_status'] = v
+                before['map_status'], after['map_status'] = row['map_status'] or '', v
+        if 'scores' in body:
+            sc = body.get('scores')
+            if not isinstance(sc, dict):
+                return jsonify({'success': False, 'error': 'Некорректный формат загрузки ТБ'}), 400
+            out = {}
+            for b, x in sc.items():
+                b = str(b).strip().upper()
+                if b not in _amap.tb_banks.ABBRS:
+                    return jsonify({'success': False, 'error': 'Неизвестный банк «%s»' % b[:20]}), 400
+                if x is None or (isinstance(x, str) and not x.strip()):
+                    continue
+                try:
+                    f = float(str(x).replace(',', '.').replace(' ', '').replace('\xa0', ''))
+                except ValueError:
+                    return jsonify({'success': False, 'error': '%s: «%s» не число' % (b, str(x)[:20])}), 400
+                if f != f or f < 0 or f > 100:
+                    return jsonify({'success': False, 'error': '%s: загрузка должна быть от 0 до 100' % b}), 400
+                if f:
+                    out[b] = round(f, 4)
+            ordered = {b: out[b] for b in _amap.tb_banks.ABBRS if b in out}
+            js = json.dumps(ordered, ensure_ascii=False) if ordered else ''
+            if _amap.scores_of(js) != _amap.scores_of(row['map_scores_json']):
+                sets['map_scores_json'] = js
+                before['scores'], after['scores'] = _amap.scores_of(row['map_scores_json']), ordered
+        if sets:
+            db.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets), list(sets.values()) + [tid])
+            _audit(db, current_user(db), 'edit', 'audit_map', tid, {'name': row['name'], 'before': before, 'after': after})
+        cur = db.query_one('SELECT map_status, map_scores_json FROM tasks WHERE id=?', (tid,))
+        return jsonify({'success': True, 'changed': bool(sets), 'id': tid,
+                        'map_status': cur['map_status'] or '', 'map_scores_json': cur['map_scores_json'] or ''})
 
     @app.route('/api/tracker/task/card', methods=['GET'])
     @login_required
