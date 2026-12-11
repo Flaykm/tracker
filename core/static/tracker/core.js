@@ -1819,7 +1819,17 @@ function trkSyncCuratorOptions(sel) {
 window.trkSyncCuratorOptions = trkSyncCuratorOptions;
 
 /* ---------- Загрузка листа «Карта проверок» (только администратор) ---------- */
-var _mapImp = { file: null, busy: false };
+var _mapImp = { file: null, busy: false, can: false, why: '' };
+/* Кнопка «Загрузить» не выключается атрибутом disabled: выключенная кнопка молча глотает клик.
+   Когда загружать нечего, она приглушена, а по клику объясняет причину. */
+function _mapImpGo(can, why) {
+    _mapImp.can = !!can; _mapImp.why = why || '';
+    var b = $('mapImportGo'); if (!b) return;
+    b.disabled = false;
+    b.classList.toggle('is-idle', !can);
+    b.setAttribute('aria-disabled', can ? 'false' : 'true');
+    b.title = can ? 'Записать изменения из файла в трекер' : (why || '');
+}
 var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'куратор ЦА', lead_department: 'руководитель', audit_type: 'тип' };
 function _mapImpStatus(msg, kind) {
     var el = $('mapImportStatus'); if (!el) return;
@@ -1831,7 +1841,7 @@ function openMapImport() {
     var f = $('mapImportFile'); if (f) f.value = '';
     $('mapImportFileName').textContent = 'Выберите файл .xlsx с листом «Карта проверок»';
     $('mapImportPlan').innerHTML = '';
-    $('mapImportGo').disabled = true;
+    _mapImpGo(false, 'Сначала выберите файл .xlsx');
     _mapImpStatus('');
     m.classList.add('active');
 }
@@ -1872,20 +1882,25 @@ function _mapImpPlanHtml(r) {
 }
 function _mapImpInspect() {
     if (!_mapImp.file || _mapImp.busy) return;
-    _mapImp.busy = true; _mapImpStatus('Читаю файл…'); $('mapImportGo').disabled = true; $('mapImportPlan').innerHTML = '';
+    _mapImp.busy = true; _mapImpStatus('Читаю файл…'); _mapImpGo(false, 'Файл ещё читается'); $('mapImportPlan').innerHTML = '';
     apiJson('/api/tracker/map/import/inspect', { method: 'POST', body: _mapImpForm(), label: 'Чтение карты' })
         .then(function(r) {
             _mapImp.busy = false;
-            if (!r || !r.success) { _mapImpStatus('❌ ' + ((r && r.error) || 'Не удалось прочитать файл'), 'err'); return; }
+            if (!r || !r.success) { var er = (r && r.error) || 'Не удалось прочитать файл'; _mapImpStatus('❌ ' + er, 'err'); _mapImpGo(false, 'Файл не прочитан: ' + er); return; }
             $('mapImportPlan').innerHTML = _mapImpPlanHtml(r);
             var n = (r.summary.create || 0) + (r.summary.update || 0);
-            $('mapImportGo').disabled = !n;
+            _mapImpGo(n, 'Загружать нечего: карта в трекере уже совпадает с файлом');
             _mapImpStatus(n ? 'Проверьте изменения и нажмите «Загрузить».' : 'Карта в трекере уже совпадает с файлом.', n ? '' : 'ok');
         })
-        .catch(function(e) { _mapImp.busy = false; _mapImpStatus('❌ ' + ((e && e.message) || 'Ошибка запроса'), 'err'); });
+        .catch(function(e) { _mapImp.busy = false; var er = (e && e.message) || 'Ошибка запроса'; _mapImpStatus('❌ ' + er, 'err'); _mapImpGo(false, 'Файл не прочитан: ' + er); });
 }
 function _mapImpApply() {
-    if (!_mapImp.file || _mapImp.busy) return;
+    if (_mapImp.busy) { _mapImpStatus('Подождите, идёт обработка файла…'); return; }
+    if (!_mapImp.file || !_mapImp.can) {
+        _mapImpStatus('⚠ ' + (_mapImp.why || 'Сначала выберите файл .xlsx'), 'warn');
+        var b = $('mapImportGo'); if (b) { b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); }
+        return;
+    }
     _mapImp.busy = true; $('mapImportGo').disabled = true; _mapImpStatus('Загружаю…');
     apiJson('/api/tracker/map/import', { method: 'POST', body: _mapImpForm(), label: 'Загрузка карты' })
         .then(function(r) {
@@ -1894,6 +1909,7 @@ function _mapImpApply() {
             _mapImpStatus('✅ Загружено: новых ' + r.created + ', дополнено ' + r.updated + '.'
                 + ((r.new_banks || []).length ? ' Добавлены банки: ' + r.new_banks.join(', ') + '.' : ''), 'ok');
             $('mapImportPlan').innerHTML = '';
+            _mapImpGo(false, 'Файл уже загружен. Чтобы загрузить снова, выберите файл ещё раз');
             notify('✅ Карта проверок загружена: новых ' + r.created + ', дополнено ' + r.updated, 'success');
             if (typeof window.__trkRefreshAll === 'function') window.__trkRefreshAll();
         })

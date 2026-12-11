@@ -11682,3 +11682,10 @@ body.dark .kp-rz, [data-theme="dark"] .kp-rz { background:var(--trk-card-bg, #1f
 .tsum-pts-grid input { width:100%; box-sizing:border-box; }
 .tsum-pts-act { display:flex; align-items:center; gap:8px; margin-top:6px; }
 @media (max-width: 700px) { .kp-rz-fields { grid-template-columns:1fr; } .kp-rz-grid { grid-template-columns:repeat(3, 1fr); } }
+
+/* Окно загрузки карты: «Загрузить», когда загружать нечего (клик показывает причину) */
+#mapImportGo.is-idle, #mapImportGo:disabled { opacity:.45; filter:grayscale(.6); cursor:not-allowed; transform:none; box-shadow:none; }
+#mapImportGo.shake { animation: mapImpShake .35s; }
+@keyframes mapImpShake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-4px)} 75%{transform:translateX(4px)} }
+.map-imp-status.warn { color:#b45309; font-weight:600; }
+body:not(.trk-theme-light) .map-imp-status.warn { color:#fbbf24; }
