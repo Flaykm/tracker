@@ -49,8 +49,12 @@ v1.13: «Таблица текущих проектов» показываетс
 v1.14: график рейтинга не меняет размеров, когда часть банков скрыта: колонка подписей по ширине
 всех банков, пустые строки добивают высоту, место под легенду кварталов зарезервировано — ось X
 и ползунок кварталов остаются на месте.
+v1.15: окно правки рейтинга (карандаш) открывается на квартале, выбранном на графике, и показывает
+только его: численность и рейтинг ТБ в две строки, банки по горизонтали. Кнопка «Все кварталы» и режим
+«Итог за год» показывают все кварталы в той же раскладке (квартал — группа из двух строк); добавление,
+переименование и удаление кварталов — только там.
 """
-__version__ = '1.14'
+__version__ = '1.15'
 __description__ = 'Рейтинг и загрузка ТБ: баллы банков по кварталам, количество и таблица текущих проектов; таблица хранится в БД'
 
 import copy
@@ -2154,7 +2158,8 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-ibtn.busy{opacity:.6;cursor:progress}',
       '#panel-rating .rt-ibtn.on{background:var(--ui-accent, var(--trk-accent));border-color:var(--ui-accent, var(--trk-accent));color:var(--uix-0d0d0d, #fff)}',
       /* окно правки чисел графика */
-      '#panel-rating .rt-modal-box.re-box{width:min(920px,96vw);max-width:none;max-height:92vh;display:flex;flex-direction:column;gap:10px}',
+      '#panel-rating .rt-modal-box.re-box{width:min(1000px,96vw);max-width:none;max-height:92vh;display:flex;flex-direction:column;gap:10px}',
+      '#panel-rating .rt-modal-box.re-box.re-one{width:auto;max-width:96vw}',
       '#panel-rating .re-scroll{overflow:auto;max-height:58vh;border:1px solid var(--trk-card-border);border-radius:10px}',
       '#panel-rating .re-table{border-collapse:collapse;width:100%;font-size:13px}',
       '#panel-rating .re-table th,#panel-rating .re-table td{padding:4px 6px;border-bottom:1px solid var(--trk-card-border);text-align:left;color:var(--trk-text);white-space:nowrap}',
@@ -2176,6 +2181,13 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .re-qdel:hover{color:var(--ui-err, #e74c3c)}',
       '#panel-rating .re-qlab{display:block;width:112px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '#panel-rating .re-score{text-align:right;font-variant-numeric:tabular-nums}',
+      '#panel-rating .re-h .re-inp{width:54px;padding:4px 5px}',
+      '#panel-rating .re-h thead th.re-bh{text-align:right;min-width:0;white-space:nowrap}',
+      '#panel-rating .re-h th.re-lab{position:static;font-weight:600;color:var(--trk-meta);white-space:nowrap;min-width:0}',
+      '#panel-rating .re-h th.re-q{position:sticky;left:0;background:var(--trk-card-bg);min-width:0;vertical-align:middle;z-index:1}',
+      '#panel-rating .re-h thead th.re-q{z-index:2}',
+      '#panel-rating .re-h tr.re-g + tr th,#panel-rating .re-h tr.re-g + tr td{border-bottom-width:2px}',
+      '#panel-rating .re-h .re-score{padding-right:11px}',
       '#panel-rating .re-score.re-file{color:var(--trk-meta)}',
       '#panel-rating .rt-parts{display:flex;flex-direction:column;gap:4px;margin:2px 0}',
       '#panel-rating .rt-part{display:flex;gap:8px;align-items:center;padding:5px 8px;border:1px solid var(--trk-card-border);border-radius:10px;color:var(--trk-text);font-size:13px;cursor:pointer}',
@@ -3478,7 +3490,7 @@ function rtEdScores(ci){  // обновить строку итогов квар
     var ed = st.ed, c = ed && ed.cols[ci];
     if (!c) return;
     var co = coefOf(rtStaffNums(c), ed.banks);
-    Array.prototype.forEach.call(document.querySelectorAll('#reScores td.re-score[data-ci="' + ci + '"]'), function(td){
+    Array.prototype.forEach.call(document.querySelectorAll('#reScroll td.re-score[data-ci="' + ci + '"]'), function(td){
         var r = rtEdScore(c, td.getAttribute('data-bank'), co);
         td.textContent = isNum(r.v) ? num3(r.v) : '—';
         td.classList.toggle('re-file', !r.calc);
@@ -3514,6 +3526,8 @@ function openRatingEdit(){
     var ed = rtEdModel();
     ed.snap = rtEdSnap(ed);
     rtEdPrep(ed);
+    // v1.15: открыт квартал на графике — правится только он; «Итог за год» — все кварталы
+    ed.only = st.quarter ? ed.cols.map(function(c){ return c.orig; }).indexOf(st.quarter) : -1;
     st.ed = ed;
     var ov = document.createElement('div');
     ov.id = 'ratingEditModal';
@@ -3522,9 +3536,9 @@ function openRatingEdit(){
     ov.innerHTML = '<div class="rt-modal-box re-box" role="dialog" aria-modal="true" aria-labelledby="ratingEditTitle">' +
         '<div class="rt-modal-head"><div class="rt-modal-title" id="ratingEditTitle">Изменить данные: рейтинг ТБ</div>' +
         '<button type="button" class="rt-modal-x" id="ratingEditClose" aria-label="Закрыть">×</button></div>' +
-        '<div class="rt-admin-hint">Рейтинг ТБ считается автоматически из баллов в таблице текущих проектов и численности ТБ. ' +
-        'Здесь можно добавить или удалить квартал и изменить численность. Новый квартал получает численность последнего квартала.</div>' +
+        '<div class="rt-admin-hint" id="reHint"></div>' +
         '<div class="re-bar"><button type="button" class="btn" id="reAddQ">+ Добавить квартал</button>' +
+        '<button type="button" class="btn" id="reAllQ">Все кварталы</button>' +
         '<span class="re-sp"></span></div>' +
         '<div class="re-scroll" id="reScroll"></div>' +
         '<div class="rt-upload-status" id="ratingEditStatus" aria-live="polite"></div>' +
@@ -3538,29 +3552,43 @@ function openRatingEdit(){
 function rtEdRender(){
     var ed = st.ed, box = byId('reScroll');
     if (!ed || !box) return;
+    var one = ed.only != null && ed.only >= 0 && !!ed.cols[ed.only];
+    var title = byId('ratingEditTitle'), hint = byId('reHint'), add = byId('reAddQ'), all = byId('reAllQ'), mb = box.closest('.re-box');
+    if (title) title.textContent = 'Изменить данные: рейтинг ТБ' + (one ? ', ' + ed.cols[ed.only].name : '');
+    if (hint) hint.textContent = one
+        ? 'Численность ТБ за квартал. Рейтинг пересчитывается автоматически из баллов в таблице текущих проектов. Добавить, переименовать или удалить квартал — «Все кварталы».'
+        : 'Рейтинг ТБ считается автоматически из баллов в таблице текущих проектов и численности ТБ. Здесь можно добавить, переименовать или удалить квартал и изменить численность. Новый квартал получает численность последнего квартала.';
+    if (add) add.style.display = one ? 'none' : '';
+    if (all) all.style.display = one ? '' : 'none';
+    if (mb) mb.classList.toggle('re-one', one);
     if (!ed.cols.length) { box.innerHTML = '<div class="rt-empty">Кварталов пока нет. Нажмите «+ Добавить квартал».</div>'; return; }
-    var qhead = '<tr><th class="re-bank">Банк</th>' + ed.cols.map(function(c, ci){
-        return '<th><div class="re-qh"><input type="text" class="re-qname' + (c.name !== c.orig ? ' changed' : '') + '" data-ci="' + ci + '" value="' + esc(c.name) +
-            '" maxlength="40" aria-label="Название квартала"><button type="button" class="re-qdel" data-ci="' + ci + '" title="Удалить квартал" aria-label="Удалить квартал ' + esc(c.name) + '">×</button></div></th>';
-    }).join('') + '</tr>';
-    var lhead = '<tr><th class="re-bank">Банк</th>' + ed.cols.map(function(c){ return '<th><span class="re-qlab" title="' + esc(c.name) + '">' + esc(c.name) + '</span></th>'; }).join('') + '</tr>';
-    var staffRows = ed.banks.map(function(b){
-        return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
+    var vis = one ? [ed.only] : ed.cols.map(function(c, ci){ return ci; });
+    var head = '<tr>' + (one ? '' : '<th class="re-q">Квартал</th>') + '<th class="re-lab"></th>' +
+        ed.banks.map(function(b){ return '<th class="re-bh">' + esc(b) + '</th>'; }).join('') + '</tr>';
+    var body = vis.map(function(ci){
+        var c = ed.cols[ci];
+        var q = one ? '' : '<th class="re-q" rowspan="2"><div class="re-qh"><input type="text" class="re-qname' + (c.name !== c.orig ? ' changed' : '') +
+            '" data-ci="' + ci + '" value="' + esc(c.name) + '" maxlength="40" aria-label="Название квартала">' +
+            '<button type="button" class="re-qdel" data-ci="' + ci + '" title="Удалить квартал" aria-label="Удалить квартал ' + esc(c.name) + '">×</button></div></th>';
+        var staff = ed.banks.map(function(b){
             return '<td><input type="text" inputmode="decimal" class="re-inp' + (c.staff[b] !== c.origStaff(b) ? ' changed' : '') + '" data-ci="' + ci + '" data-bank="' + esc(b) +
                 '" data-f="staff" value="' + esc(c.staff[b]) + '" aria-label="' + esc(b + ', ' + c.name + ', численность') + '"></td>';
-        }).join('') + '</tr>';
-    }).join('');
-    var scoreRows = ed.banks.map(function(b){
-        return '<tr><th class="re-bank">' + esc(b) + '</th>' + ed.cols.map(function(c, ci){
+        }).join('');
+        var score = ed.banks.map(function(b){
             return '<td class="re-score" data-ci="' + ci + '" data-bank="' + esc(b) + '"></td>';
-        }).join('') + '</tr>';
+        }).join('');
+        return '<tr class="re-g">' + q + '<th class="re-lab">Численность</th>' + staff + '</tr>' +
+               '<tr><th class="re-lab" title="Рассчитывается автоматически, 3 знака">Рейтинг</th>' + score + '</tr>';
     }).join('');
-    box.innerHTML = '<div class="re-sec">Численность сотрудников ТБ</div>' +
-        '<table class="re-table" id="reStaff"><thead>' + qhead + '</thead><tbody>' + staffRows + '</tbody></table>' +
-        '<div class="re-sec">Рейтинг ТБ (рассчитывается автоматически, 3 знака)</div>' +
-        '<table class="re-table" id="reScores"><thead>' + lhead + '</thead><tbody>' + scoreRows + '</tbody></table>';
-    ed.cols.forEach(function(c, ci){ rtEdScores(ci); });
+    box.innerHTML = '<table class="re-table re-h" id="reGrid"><thead>' + head + '</thead><tbody>' + body + '</tbody></table>';
+    vis.forEach(function(ci){ rtEdScores(ci); });
     rtEdValidate(false);
+}
+function rtEdShowAll(){
+    var ed = st.ed;
+    if (!ed) return;
+    ed.only = -1;
+    rtEdRender();
 }
 function rtStaffNums(c){
     var o = dict();
@@ -3599,8 +3627,6 @@ function rtEdInput(inp){
     if (inp.classList.contains('re-qname')) {
         c.name = inp.value;
         inp.classList.toggle('changed', c.name !== c.orig);
-        Array.prototype.forEach.call(document.querySelectorAll('#reScores thead th:nth-child(' + (+inp.getAttribute('data-ci') + 2) + ') .re-qlab'), function(lab){
-            lab.textContent = c.name; lab.title = c.name; });
         rtEdScores(+inp.getAttribute('data-ci'));
     } else {
         var b = inp.getAttribute('data-bank');
@@ -3619,7 +3645,7 @@ function rtEdAdd(){
     ed.cols.unshift(c);
     rtEdPrep(ed);
     rtEdRender();
-    var q = document.querySelector('#reStaff .re-qname');
+    var q = document.querySelector('#reScroll .re-qname');
     if (q) { q.focus(); q.select(); }
 }
 function rtEdDel(ci){
@@ -3850,6 +3876,7 @@ document.addEventListener('click', function(e){
     if (t.closest('#ratingExportGo')) { runExport(); return; }
     if (t.closest('#ratingExportClose') || t.closest('#ratingExportCancel') || t.id === 'ratingExportModal') { closeExport(); return; }
     if (t.closest('#reAddQ')) { rtEdAdd(); return; }
+    if (t.closest('#reAllQ')) { rtEdShowAll(); return; }
     var qd = t.closest('#reScroll .re-qdel');
     if (qd) { rtEdDel(+qd.getAttribute('data-ci')); return; }
     var eo = t.closest('#panel-rating .rt-edit-open');
