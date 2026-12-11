@@ -973,20 +973,21 @@ document.addEventListener('input', function(e) {
    localStorage (tracker_kp_prefs); фильтры и сортировка — до перезагрузки.
    ============================================================ */
 var KP_LS = 'tracker_kp_prefs';
+var KP_PREFS_V = 2;  // v2: КМ перед «Итоговым документом», Руководитель/Участники перед «Баллами ТБ»
 var KP_ST = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена' };
 var KP_ST_RANK = { active: 1, approved: 2, planning: 3, done: 4, cancelled: 5 };
 var kp = { order: null, hidden: {}, zoom: 100, compact: false, filters: {}, sort: { id: '', dir: 0 }, open: {}, menu: null, base: [] };
 (function() {
     try {
         var p = JSON.parse(localStorage.getItem(KP_LS) || '{}');
-        if (Array.isArray(p.order)) kp.order = p.order.map(String);
+        if (Array.isArray(p.order) && p.v === KP_PREFS_V) kp.order = p.order.map(String);  // другой версии — исходный порядок
         if (Array.isArray(p.hidden)) p.hidden.forEach(function(n) { kp.hidden[n] = true; });
         if (typeof p.zoom === 'number' && p.zoom >= 0 && p.zoom <= 100) kp.zoom = Math.round(p.zoom);
         kp.compact = p.compact === true;
     } catch (e) {}
 })();
 function kpSavePrefs() {
-    try { localStorage.setItem(KP_LS, JSON.stringify({ order: kp.order, hidden: Object.keys(kp.hidden), zoom: kp.zoom, compact: kp.compact })); } catch (e) {}
+    try { localStorage.setItem(KP_LS, JSON.stringify({ v: KP_PREFS_V, order: kp.order, hidden: Object.keys(kp.hidden), zoom: kp.zoom, compact: kp.compact })); } catch (e) {}
 }
 function kpZoomScale(z) { return 0.5 + z / 200; }   // 100 % — обычный шрифт, 0 % — половина
 function kpMuted() { return '<span class="kp-muted">—</span>'; }
@@ -1010,7 +1011,7 @@ function kpTerm(t) {
     var prs = _trkTaskPeriods(t);
     return prs.length > 1
         ? prs.map(function(p) { return formatDateShort(p.start) + '–' + formatDateShort(p.end); }).join(' + ')
-        : (t.start_date ? formatDateShort(t.start_date) : '') + (t.start_date && t.deadline ? ' → ' : '') + (t.deadline ? formatDateShort(t.deadline) : '');
+        : (t.start_date ? formatDateShort(t.start_date) : '') + (t.start_date && t.deadline ? '\u00a0→ ' : '') + (t.deadline ? formatDateShort(t.deadline) : '');
 }
 function kpScoreBanks(t) {
     var o = trkMapScores(t) || {};
@@ -1034,11 +1035,25 @@ function kpCut(t, id, text, lim) {
     }
     var key = escapeHtml(t.id + ':' + id);
     if (kp.open[t.id + ':' + id]) {
-        return '<span class="kp-full">' + escapeHtml(text) + ' <button type="button" class="kp-less" data-kp-open="' + key + '" aria-expanded="true" title="Свернуть текст">Скрыть</button></span>';
+        return '<span class="kp-full">' + escapeHtml(text) + '<button type="button" class="kp-less" data-kp-open="' + key + '" aria-expanded="true" title="Свернуть текст">Скрыть</button></span>';
     }
-    prev = prev.replace(/[\s,.;:\u2013\u2014-]+$/, '');
-    return '<span class="kp-cut" title="' + escapeHtml(flat) + '">' + escapeHtml(prev)
-        + '<button type="button" class="kp-more" data-kp-open="' + key + '" aria-expanded="false" aria-label="Показать текст полностью" title="Показать полностью">…</button></span>';
+    prev = kpTrimTail(prev);
+    var sp2 = prev.lastIndexOf(' '), head = sp2 > 0 ? prev.slice(0, sp2 + 1) : '', last = sp2 > 0 ? prev.slice(sp2 + 1) : prev;
+    /* последнее слово и «…» не разрываются: кнопка не уходит одна на новую строку */
+    return '<span class="kp-cut" data-full="' + escapeHtml(text) + '"><span class="kp-prev">' + escapeHtml(head) + '<span class="kp-tail">' + escapeHtml(last)
+        + '<button type="button" class="kp-more" data-kp-open="' + key + '" aria-expanded="false" aria-label="Показать текст полностью" title="Показать полностью">…</button></span></span></span>';
+}
+/* обрезка не заканчивается предлогом/союзом и знаками: «риска на …» → «риска …» */
+var KP_TAIL_WORDS = { 'в':1,'во':1,'на':1,'и':1,'с':1,'со':1,'по':1,'к':1,'ко':1,'о':1,'об':1,'от':1,'до':1,'из':1,'за':1,'для':1,'при':1,'а':1,'или':1,'не':1,'у':1,'под':1,'над':1,'без':1,'через':1,'части':0 };
+function kpTrimTail(p) {
+    p = p.replace(/[\s,.;:(\u2013\u2014-]+$/, '');
+    for (var i = 0; i < 3; i++) {
+        var sp = p.lastIndexOf(' '); if (sp <= 0) break;
+        var w = p.slice(sp + 1).toLowerCase().replace(/^[(«"]+/, '');
+        if (!KP_TAIL_WORDS[w] && !/^[(«"]+$/.test(p.slice(sp + 1))) break;
+        p = p.slice(0, sp).replace(/[\s,.;:(\u2013\u2014-]+$/, '');
+    }
+    return p;
 }
 var KP_COLS = [
     { id: 'no', label: '№',
@@ -1073,30 +1088,10 @@ var KP_COLS = [
           var a = String(t.audit_type || '').trim();
           return '<td class="kp-type">' + (a ? escapeHtml(a) : kpMuted()) + (t.map_activity && t.map_activity !== a ? '<div class="kp-sub">' + kpCut(t, 'activity', t.map_activity, { words: 3 }) + '</div>' : '') + '</td>';
       } },
-    { id: 'km', label: 'КМ',
-      vals: function(t) { var k = kpFlat(t.km); return k ? [k] : []; },
-      sort: function(t) { return kpStrKey(t.km); },
-      cell: function(t) { var k = String(t.km || '').trim(); return '<td class="kp-km">' + (k ? escapeHtml(k) : kpMuted()) + '</td>'; } },
     { id: 'cur', label: 'Куратор ЦА',
       vals: function(t) { return [(t.curator && t.curator !== 'нет') ? kpFlat(t.curator) : 'не указан']; },
       sort: function(t) { return (t.curator && t.curator !== 'нет') ? kpStrKey(t.curator) : [2, 0]; },
-      cell: function(t) { return '<td class="kp-cur">' + ((t.curator && t.curator !== 'нет') ? escapeHtml(t.curator) : '<span class="kp-warn">не указан</span>') + '</td>'; } },
-    { id: 'lead', label: 'Руководитель',
-      vals: function(t, c) { return t.lead_department ? [c.abbr(t.lead_department)] : (t.map_lead_tb ? [kpFlat(t.map_lead_tb)] : []); },
-      sort: function(t, c) { return kpStrKey(t.lead_department ? c.abbr(t.lead_department) : t.map_lead_tb); },
-      cell: function(t, c) {
-          return '<td class="kp-lead">' + (t.lead_department
-              ? '<span title="' + escapeHtml(c.full(t.lead_department) + (t.lead_employee ? ' → ' + c.emp(t.lead_employee) : '')) + '">' + escapeHtml(c.abbr(t.lead_department)) + '</span>'
-              : (t.map_lead_tb ? '<span class="kp-maptxt" title="Из таблицы, банка нет в справочнике">' + escapeHtml(t.map_lead_tb) + '</span>' : kpMuted())) + '</td>';
-      } },
-    { id: 'parts', label: 'Участники',
-      vals: function(t, c) { var p = kpParts(t).map(c.abbr); return p.length ? p : (t.map_participants ? [kpFlat(t.map_participants)] : []); },
-      sort: function(t, c) { return kpStrKey(kpParts(t).map(c.abbr).join(', ') || t.map_participants); },
-      cell: function(t, c) {
-          var ids = kpParts(t), p = ids.map(c.abbr);
-          return '<td class="kp-parts"' + (ids.length ? ' title="' + escapeHtml(ids.map(c.full).join(', ')) + '"' : '') + '>'
-              + (p.length ? escapeHtml(p.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : kpMuted())) + '</td>';
-      } },
+      cell: function(t) { return '<td class="kp-cur">' + ((t.curator && t.curator !== 'нет') ? escapeHtml(String(t.curator).replace(/ (?=[А-ЯЁA-Z]\.)/g, '\u00a0')) : '<span class="kp-warn">не указан</span>') + '</td>'; } },
     { id: 'status', label: 'Статус',
       vals: function(t) { var sv = t.status || 'active'; return [KP_ST[sv] || sv]; },
       sort: function(t) { return [0, KP_ST_RANK[t.status || 'active'] || 9]; },
@@ -1113,6 +1108,22 @@ var KP_COLS = [
       vals: function(t) { var d = trkDaysSinceStart(t); return d === null ? [] : [d + ' дн.']; },
       sort: function(t) { var d = trkDaysSinceStart(t); return d === null ? [2, 0] : [0, d]; },
       cell: function(t) { var d = trkDaysSinceStart(t); return '<td class="kp-days">' + (d === null ? kpMuted() : d + ' дн.') + '</td>'; } },
+    { id: 'lead', label: 'Руководитель',
+      vals: function(t, c) { return t.lead_department ? [c.abbr(t.lead_department)] : (t.map_lead_tb ? [kpFlat(t.map_lead_tb)] : []); },
+      sort: function(t, c) { return kpStrKey(t.lead_department ? c.abbr(t.lead_department) : t.map_lead_tb); },
+      cell: function(t, c) {
+          return '<td class="kp-lead">' + (t.lead_department
+              ? '<span title="' + escapeHtml(c.full(t.lead_department) + (t.lead_employee ? ' → ' + c.emp(t.lead_employee) : '')) + '">' + escapeHtml(c.abbr(t.lead_department)) + '</span>'
+              : (t.map_lead_tb ? '<span class="kp-maptxt" title="Из таблицы, банка нет в справочнике">' + escapeHtml(t.map_lead_tb) + '</span>' : kpMuted())) + '</td>';
+      } },
+    { id: 'parts', label: 'Участники',
+      vals: function(t, c) { var p = kpParts(t).map(c.abbr); return p.length ? p : (t.map_participants ? [kpFlat(t.map_participants)] : []); },
+      sort: function(t, c) { return kpStrKey(kpParts(t).map(c.abbr).join(', ') || t.map_participants); },
+      cell: function(t, c) {
+          var ids = kpParts(t), p = ids.map(c.abbr);
+          return '<td class="kp-parts"' + (ids.length ? ' title="' + escapeHtml(ids.map(c.full).join(', ')) + '"' : '') + '>'
+              + (p.length ? escapeHtml(p.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : kpMuted())) + '</td>';
+      } },
     { id: 'scores', label: 'Баллы ТБ',
       vals: function(t) { return kpScoreBanks(t); },
       sort: function(t) { var o = trkMapScores(t) || {}, s = 0; Object.keys(o).forEach(function(b) { if (typeof o[b] === 'number') s += o[b]; }); return s ? [0, s] : [2, 0]; },
@@ -1122,11 +1133,17 @@ var KP_COLS = [
       vals: function(t) { var f = kpFlat(t.folder); return f ? [f.length > 80 ? f.slice(0, 80) + '…' : f] : []; },
       sort: function(t) { return kpStrKey(t.folder); },
       cell: function(t) { var cm = String(t.folder || '').trim(); return '<td class="kp-comment">' + (cm ? kpCut(t, 'comment', cm, { words: 6 }) : kpMuted()) + '</td>'; } },
+    { id: 'km', label: 'КМ',
+      vals: function(t) { var k = kpFlat(t.km); return k ? [k] : []; },
+      sort: function(t) { return kpStrKey(t.km); },
+      cell: function(t) { var k = String(t.km || '').trim(); return '<td class="kp-km">' + (k ? escapeHtml(k) : kpMuted()) + '</td>'; } },
     { id: 'fdoc', label: 'Итоговый документ', wrap: true,
       vals: function(t) { var f = kpFlat(t.final_doc_no); return f ? [f] : []; },
       sort: function(t) { return kpStrKey(t.final_doc_no); },
       cell: function(t) { var f = String(t.final_doc_no || '').trim(); return '<td class="kp-fdoc">' + (f ? kpCut(t, 'fdoc', f, { chars: 24 }) : kpMuted()) + '</td>'; } }
 ];
+/* короткие подписи в шапке (в «☰ Колонки» и меню столбца — полные): узкий столбец без переносов посреди слова */
+var KP_HYPH = { lead: 'Рук. ТБ', days: 'Длит. этапа', planend: 'План. заверш.', comment: 'Коммент.', fdoc: 'Итог. док.' };
 function kpAllCols() {
     var isAdm = !!(state.currentUser && state.currentUser.role === 'admin');
     return KP_COLS.filter(function(c) { return !c.admin || isAdm; });
@@ -1185,8 +1202,8 @@ function trkMapTableHtml(tasks) {
         var f = kp.filters[col.id], filt = !!(f && (f.nonEmpty || f.values));
         var srt = kp.sort.id === col.id ? kp.sort.dir : 0;
         h += '<th class="kp-th-' + col.id + (col.wrap ? ' kp-th-wrap' : '') + (filt ? ' kp-filtered' : '') + (srt ? ' kp-sorted' : '') + '" aria-sort="' + (srt > 0 ? 'ascending' : (srt < 0 ? 'descending' : 'none')) + '">'
-            + '<button type="button" class="kp-hbtn" data-kp-col="' + col.id + '" aria-haspopup="dialog" aria-expanded="false" title="Сортировка и фильтр">'
-            + escapeHtml(col.label) + '<span class="kp-ind" aria-hidden="true">' + (srt > 0 ? '▲' : (srt < 0 ? '▼' : '')) + '</span></button></th>';
+            + '<button type="button" class="kp-hbtn" data-kp-col="' + col.id + '" aria-haspopup="dialog" aria-expanded="false" title="' + escapeHtml(col.label) + ': сортировка и фильтр">'
+            + (KP_HYPH[col.id] || escapeHtml(col.label)) + '<span class="kp-ind" aria-hidden="true">' + (srt > 0 ? '▲' : (srt < 0 ? '▼' : '')) + '</span></button></th>';
     });
     if (canDel) h += '<th class="kp-th-act"></th>';
     h += '</tr></thead><tbody>';
@@ -1457,6 +1474,7 @@ function kpBindList(list) {
             e.preventDefault(); e.stopPropagation();
             var k = ob.getAttribute('data-kp-open');
             if (kp.open[k]) delete kp.open[k]; else kp.open[k] = true;
+            kpTipHide();
             kpRerender();
             return;
         }
@@ -1479,6 +1497,51 @@ document.addEventListener('click', function(e) {
     if (a) { e.preventDefault(); kpResetFilters(); }
 });
 window.addEventListener('resize', function() { if (kp.menu) kpClosePop(); });
+/* облачко с полным текстом при наведении на сокращённую ячейку — как в «Таблице текущих проектов» */
+var kpTip = { el: null, timer: 0, hideTimer: 0, cell: null };
+function kpTipEl() {
+    if (kpTip.el && document.contains(kpTip.el)) return kpTip.el;
+    var el = document.createElement('div');
+    el.className = 'kp-tip'; el.id = 'kpTip'; el.setAttribute('role', 'tooltip'); el.hidden = true;
+    el.addEventListener('mouseenter', function() { clearTimeout(kpTip.hideTimer); });
+    el.addEventListener('mouseleave', kpTipLater);
+    document.body.appendChild(el);
+    kpTip.el = el;
+    return el;
+}
+function kpTipHide() {
+    clearTimeout(kpTip.timer); clearTimeout(kpTip.hideTimer);
+    kpTip.cell = null;
+    if (kpTip.el) kpTip.el.hidden = true;
+}
+function kpTipLater() { clearTimeout(kpTip.timer); clearTimeout(kpTip.hideTimer); kpTip.hideTimer = setTimeout(kpTipHide, 200); }
+function kpTipShow(cut) {
+    var el = kpTipEl();
+    el.textContent = cut.getAttribute('data-full') || '';
+    el.hidden = false; el.scrollTop = 0;
+    var rc = cut.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    el.style.maxHeight = (vh - 16) + 'px';
+    var w = el.offsetWidth, h = el.offsetHeight, top = rc.bottom + 6;
+    if (top + h > vh - 8) top = rc.top - h - 6 >= 8 ? rc.top - h - 6 : Math.max(8, vh - h - 8);
+    el.style.left = Math.max(8, Math.min(rc.left, vw - w - 8)) + 'px';
+    el.style.top = top + 'px';
+    kpTip.cell = cut;
+}
+document.addEventListener('mouseover', function(e) {
+    var cut = e.target && e.target.closest && e.target.closest('#tasksFullList .kp-cut');
+    if (!cut) return;
+    clearTimeout(kpTip.hideTimer);
+    if (kpTip.cell === cut && kpTip.el && !kpTip.el.hidden) return;
+    clearTimeout(kpTip.timer);
+    kpTip.timer = setTimeout(function() { if (document.contains(cut)) kpTipShow(cut); }, 250);
+});
+document.addEventListener('mouseout', function(e) {
+    var cut = e.target && e.target.closest && e.target.closest('#tasksFullList .kp-cut');
+    if (!cut || (e.relatedTarget && cut.contains(e.relatedTarget))) return;
+    clearTimeout(kpTip.timer);
+    if (kpTip.cell) kpTipLater();
+});
+document.addEventListener('scroll', function(e) { if (kpTip.cell && !(kpTip.el && kpTip.el.contains(e.target))) kpTipHide(); }, true);
 /* Баллы ТБ из листа «Карта проверок» (tasks.map_scores_json): «ББ 1,0 · ЦЧБ 1,5» */
 var TRK_MAP_BANKS = ['ББ', 'ВВБ', 'ДВБ', 'МБ', 'ПБ', 'СЗБ', 'СИБ', 'СРБ', 'УБ', 'ЦЧБ', 'ЮЗБ'];
 function trkMapScores(t) {
