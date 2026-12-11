@@ -11537,3 +11537,6 @@ body:not(.trk-theme-light) .kp-table td.kp-pocket-plain { color:var(--trk-text,#
 .map-imp-upd { color: var(--trk-accent, #00897b); font-weight: 600; }
 .map-imp-conf { color: #b26a00; font-size: .92em; }
 .map-imp-warn { margin-top: 8px; font-size: .9em; }
+.map-imp-banks { margin: 6px 0 8px; }
+/* справочник банков: полное название рядом с аббревиатурой */
+.dict-item-name .dict-item-full { font-weight: 400; font-size: .82em; opacity: .7; margin-left: 4px; }

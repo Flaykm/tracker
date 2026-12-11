@@ -14,6 +14,7 @@
   * Поля самой карты (№, тип активности, статус АП, план. завершение, баллы, исходный текст ТБ)
     хранятся в колонках map_* и при каждой загрузке берутся из файла.
   * Статус трекера ставится из файла только у новых задач.
+  * Банк из файла, которого нет в справочнике, добавляется в справочник (core/tb_banks.py).
 """
 import io
 import json
@@ -21,12 +22,10 @@ import re
 import secrets
 from datetime import datetime
 
+import tb_banks
+
 SHEET = 'Карта проверок'
-BANKS = ['ББ', 'ВВБ', 'ДВБ', 'МБ', 'ПБ', 'СЗБ', 'СИБ', 'СРБ', 'УБ', 'ЦЧБ', 'ЮЗБ']
-# Аббревиатура ТБ -> начало названия банка в справочнике (без учёта регистра)
-BANK_NAMES = {'ББ': 'байкальск', 'ВВБ': 'волго-вятск', 'ДВБ': 'дальневосточн', 'МБ': 'московск',
-              'ПБ': 'поволжск', 'СЗБ': 'северо-западн', 'СИБ': 'сибирск', 'СРБ': 'среднерусск',
-              'УБ': 'уральск', 'ЦЧБ': 'центрально-черноземн', 'ЮЗБ': 'юго-западн'}
+BANKS = list(tb_banks.ABBRS)
 MAP_COLS = (('map_no', "TEXT DEFAULT ''"), ('map_key', "TEXT DEFAULT ''"), ('map_activity', "TEXT DEFAULT ''"),
             ('map_status', "TEXT DEFAULT ''"), ('map_lead_tb', "TEXT DEFAULT ''"),
             ('map_participants', "TEXT DEFAULT ''"), ('map_plan_end', "TEXT DEFAULT ''"),
@@ -195,16 +194,6 @@ def _status(v):
     return 'active'
 
 
-def _bank_ids(db):
-    out = {}
-    for d in db.query('SELECT id, name FROM departments'):
-        nm = _norm(d.get('name'))
-        for ab, pref in BANK_NAMES.items():
-            if nm.startswith(pref) and ab not in out:
-                out[ab] = d['id']
-    return out
-
-
 def map_key(name, pocket):
     return norm_name(name) + '|' + norm_name(_pocket(pocket))
 
@@ -215,7 +204,9 @@ def build_plan(db, rows):
     tdeps = {}
     for r in db.query('SELECT task_id, department_id FROM task_departments'):
         tdeps.setdefault(r['task_id'], set()).add(r['department_id'])
-    bank_id = _bank_ids(db)
+    bank_id = tb_banks.bank_ids(db)
+    _dep_ids = {d['id'] for d in db.query('SELECT id FROM departments')}
+    new_banks = []
     by_key, by_name_pocket, by_name = {}, {}, {}
     for t in tasks:
         if t.get('map_key'):
@@ -226,7 +217,7 @@ def build_plan(db, rows):
     file_names = {}
     for r in rows:
         file_names[norm_name(r['name'])] = file_names.get(norm_name(r['name']), 0) + 1
-    used, items, warns, missing_banks = set(), [], [], set()
+    used, items, warns = set(), [], []
     seen_keys = {}
     for r in rows:
         key = map_key(r['name'], r['pocket'])
@@ -255,7 +246,11 @@ def build_plan(db, rows):
         part_ab, part_rest = split_banks(r['participants'])
         for ab in lead_ab + part_ab:
             if ab not in bank_id:
-                missing_banks.add(ab)
+                # банка нет в справочнике: он будет добавлен при загрузке (аббревиатура + полное название)
+                did = tb_banks.new_id(ab, _dep_ids)
+                _dep_ids.add(did)
+                bank_id[ab] = did
+                new_banks.append({'id': did, 'name': ab, 'full_name': tb_banks.FULL.get(ab, '')})
         for x in lead_rest + part_rest:
             warns.append('Строка %d: «%s» не распознан как ТБ, остался только текстом' % (r['row'], x))
         lead_id = bank_id.get(lead_ab[0]) if lead_ab else ''
@@ -287,13 +282,11 @@ def build_plan(db, rows):
             it.update(action='update' if (fill or add or map_changed) else 'same', task_id=task['id'],
                       match=how, fields=fill, add_deps=add, conflicts=conflicts)
         items.append(it)
-    if missing_banks:
-        warns.append('Нет в справочнике банков: %s. Они остались только текстом в «Отв. ТБ»/«Участники»'
-                     % ', '.join(sorted(missing_banks)))
     summary = {k: sum(1 for i in items if i['action'] == k) for k in ('create', 'update', 'same')}
     summary['conflicts'] = sum(len(i.get('conflicts') or []) for i in items)
     summary['rows'] = len(rows)
-    return {'items': items, 'warnings': warns, 'summary': summary}
+    summary['new_banks'] = len(new_banks)
+    return {'items': items, 'warnings': warns, 'summary': summary, 'new_banks': new_banks}
 
 
 def apply_plan(db, plan, now=None):
@@ -301,6 +294,8 @@ def apply_plan(db, plan, now=None):
     now = now or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     created, updated = [], []
     with db.transaction() as tx:
+        for b in plan.get('new_banks') or []:
+            tb_banks.insert_bank(tx, b['id'], b['name'])
         for it in plan['items']:
             mp = dict(it['map'], map_synced_at=now)
             if it['action'] == 'create':
@@ -323,4 +318,4 @@ def apply_plan(db, plan, now=None):
             for d in it['add_deps']:
                 tx.exec('INSERT OR IGNORE INTO task_departments (task_id, department_id, share) VALUES (?,?,100)',
                         (tid, d))
-    return {'created': created, 'updated': updated}
+    return {'created': created, 'updated': updated, 'new_banks': [b['name'] for b in plan.get('new_banks') or []]}

@@ -656,7 +656,8 @@ function renderDepartments() {
         var _hc = (dep.headcount === null || dep.headcount === undefined || dep.headcount === '') ? '–' : dep.headcount;
         html += '<div class="dict-item" data-id="' + escapeHtml(dep.id) + '">'
             + '<span class="dict-item-dot" style="background:' + escapeHtml(dep.color || '#7a9ab5') + '; box-shadow:0 0 8px ' + escapeHtml(dep.color || '#7a9ab5') + ';"></span>'
-            + '<div class="dict-item-body"><div class="dict-item-name">' + escapeHtml(dep.name) + '</div>'
+            + '<div class="dict-item-body"><div class="dict-item-name">' + escapeHtml(dep.name)
+            + (dep.full_name && dep.full_name !== dep.name ? ' <span class="dict-item-full">' + escapeHtml(dep.full_name) + '</span>' : '') + '</div>'
             + '<div class="dict-bank-counts">штатная численность: <b>' + escapeHtml(String(_hc)) + '</b>\nфактическая численность: <b>' + count + '</b></div>'
             + (_headTxt ? '<div class="dict-item-meta">' + _headTxt + '</div>' : '')
             + '</div><div class="dict-actions">'
@@ -966,7 +967,7 @@ function trkMapTableHtml(tasks) {
     var stMap = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена' };
     var depById = function(id) { return (state.departments || []).find(function(x) { return x.id === id; }) || null; };
     var depAbbr = function(id) { var d = depById(id); return d ? trkDepAbbr(d) : (id || ''); };
-    var depName = function(id) { var d = depById(id); return d ? d.name : (id || ''); };
+    var depName = function(id) { var d = depById(id); return d ? (d.full_name || d.name) : (id || ''); };
     var empName = function(id) { var e = (state.employees || []).find(function(x) { return x.id === id; }); return e ? maskName(e.name) : ''; };
     var extras = {};
     (state.tasks || []).forEach(function(x) { if (x.task_kind === 'other' && x.other_subkind === 'audit_extra' && x.parent_task_id) (extras[x.parent_task_id] = extras[x.parent_task_id] || []).push(x); });
@@ -1101,6 +1102,9 @@ function _mapImpPlanHtml(r) {
         });
         h += '</tbody></table>';
     }
+    if ((r.new_banks || []).length) {
+        h += '<div class="map-imp-banks">Будут добавлены в справочник банков: <b>' + escapeHtml(r.new_banks.join(', ')) + '</b></div>';
+    }
     if ((r.warnings || []).length) {
         h += '<details class="map-imp-warn"><summary>Предупреждения: ' + r.warnings.length + '</summary><ul>'
             + r.warnings.map(function(w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('') + '</ul></details>';
@@ -1128,7 +1132,8 @@ function _mapImpApply() {
         .then(function(r) {
             _mapImp.busy = false;
             if (!r || !r.success) { _mapImpStatus('❌ ' + ((r && r.error) || 'Не удалось загрузить'), 'err'); $('mapImportGo').disabled = false; return; }
-            _mapImpStatus('✅ Загружено: новых ' + r.created + ', дополнено ' + r.updated + '.', 'ok');
+            _mapImpStatus('✅ Загружено: новых ' + r.created + ', дополнено ' + r.updated + '.'
+                + ((r.new_banks || []).length ? ' Добавлены банки: ' + r.new_banks.join(', ') + '.' : ''), 'ok');
             $('mapImportPlan').innerHTML = '';
             notify('✅ Карта проверок загружена: новых ' + r.created + ', дополнено ' + r.updated, 'success');
             if (typeof window.__trkRefreshAll === 'function') window.__trkRefreshAll();
@@ -2637,7 +2642,7 @@ function openDepartmentModal(dep) {
     g('dep_color', (dep && dep.color) || '#00897b');
     g('dep_headcount_retail', (dep && dep.headcount_retail !== null && dep.headcount_retail !== undefined) ? dep.headcount_retail : '');
     g('dep_headcount_corp', (dep && dep.headcount_corp !== null && dep.headcount_corp !== undefined) ? dep.headcount_corp : '');
-    g('dep_short_name', (dep && dep.short_name) || '');
+    g('dep_full_name', (dep && dep.full_name) || '');
     var headSel = $('dep_head');
     if (headSel) {
         headSel.innerHTML = '<option value="">— не указан —</option>'
@@ -2652,7 +2657,7 @@ function openDepartmentModal(dep) {
 }
 function saveDepartment() {
     var name = $('dep_name') ? $('dep_name').value.trim() : '';
-    if (!name) { notify('❌ Укажите название', 'error'); return; }
+    if (!name) { notify('❌ Укажите аббревиатуру банка', 'error'); return; }
     var _hr = ($('dep_headcount_retail') && $('dep_headcount_retail').value !== '') ? parseFloat($('dep_headcount_retail').value) : null;
     var _hc = ($('dep_headcount_corp') && $('dep_headcount_corp').value !== '') ? parseFloat($('dep_headcount_corp').value) : null;
     if (_hr !== null || _hc !== null) {
@@ -2669,7 +2674,7 @@ function saveDepartment() {
         head_employee_id: $('dep_head') ? ($('dep_head').value || '') : '',
         headcount_retail: _hr,
         headcount_corp: _hc,
-        short_name: $('dep_short_name') ? $('dep_short_name').value.trim() : '',
+        full_name: $('dep_full_name') ? $('dep_full_name').value.trim() : '',
     };
     apiJson('/api/tracker/department/save', {
         method: 'POST', headers: {'Content-Type': 'application/json'},

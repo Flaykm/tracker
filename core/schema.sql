@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS departments (
   headcount_retail REAL DEFAULT NULL,
   headcount_corp REAL DEFAULT NULL,
   expert_coef_retail REAL DEFAULT NULL,
-  expert_coef_corp REAL DEFAULT NULL
+  expert_coef_corp REAL DEFAULT NULL,
+  short_name TEXT DEFAULT '',   -- = name (аббревиатура банка)
+  full_name TEXT DEFAULT ''     -- полное название банка
 );
 
 CREATE TABLE IF NOT EXISTS employees (

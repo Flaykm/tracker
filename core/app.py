@@ -1301,22 +1301,13 @@ def create_app():
             print('[INIT] departments.short_name добавлено')
     except Exception as _e:
         print(f'[INIT] migration pockets: {_e}')
-    # Краткие обозначения банков по регламенту: заполняем пустые и нечисловые-ошибочные (например «2.5»).
+    # Банки везде обозначаются аббревиатурой (name = ПБ, СИБ, ...), полное название — departments.full_name.
+    # Один раз на общую БД: резервная копия, перевод названий, создание недостающих из 11 ТБ (core/tb_banks.py).
     try:
-        import re as _re_sn
-        _SN = {'байкальский': 'ББ', 'волговятский': 'ВВБ', 'дальневосточный': 'ДВБ', 'московский': 'МБ',
-               'поволжский': 'ПБ', 'северозападный': 'СЗБ', 'сибирский': 'СибБ', 'среднерусский': 'СрБ',
-               'уральский': 'УБ', 'центральночерноземный': 'ЦЧБ', 'югозападный': 'ЮЗБ'}
-        for _r in db.query('SELECT id, name, short_name FROM departments'):
-            _cur = str(_r['short_name'] or '').strip()
-            if _cur and _re_sn.search('[A-Za-zА-Яа-яЁё]', _cur):
-                continue
-            _k = _re_sn.sub('[^а-я]', '', str(_r['name'] or '').lower().replace('ё', 'е').replace('банк', ''))
-            if _k in _SN:
-                db.exec('UPDATE departments SET short_name=? WHERE id=?', (_SN[_k], _r['id']))
-                print(f"[INIT] short_name {_r['name']} -> {_SN[_k]}")
+        import tb_banks as _tbb
+        _tbb.migrate(db)
     except Exception as _e:
-        print(f'[INIT] short_name banks: {_e}')
+        print(f'[INIT] bank abbr: {_e}')
     # PATCH pockets-year — карманы ведутся по годам: на каждый год свой список и план проверок.
     # Старый карман переносится в каждый год, где он встречается в проверках или планах (и в текущий, если открыт).
     try:
@@ -1925,12 +1916,15 @@ def create_app():
                      expert_coef_retail, expert_coef_corp, dep_id))
         except Exception as _e:
             print(f'[dept save] headcount_dir update: {_e}')
-        if 'short_name' in body:
-            try:
-                db.exec('UPDATE departments SET short_name=? WHERE id=?',
-                        (str(body.get('short_name') or '').strip()[:8], dep_id))
-            except Exception as _e:
-                print(f'[dept save] short_name: {_e}')
+        # name — аббревиатура банка, short_name держим равным ему; полное название — full_name.
+        try:
+            if 'full_name' in body:
+                db.exec('UPDATE departments SET short_name=?, full_name=? WHERE id=?',
+                        (name, str(body.get('full_name') or '').strip()[:120], dep_id))
+            else:
+                db.exec('UPDATE departments SET short_name=? WHERE id=?', (name, dep_id))
+        except Exception as _e:
+            print(f'[dept save] short_name/full_name: {_e}')
         _audit(db, u, 'create' if created else 'update', 'department', dep_id,
                {'name': name, 'head_employee_id': head_employee_id})
         return jsonify({'success': True, 'id': dep_id, 'created': created})
@@ -4211,7 +4205,8 @@ def create_app():
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
         return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
-                        'items': _amap_public(plan), 'warnings': plan['warnings'][:200]})
+                        'items': _amap_public(plan), 'warnings': plan['warnings'][:200],
+                        'new_banks': [b['name'] for b in plan.get('new_banks') or []]})
 
     @app.route('/api/tracker/map/import', methods=['POST'])
     @login_required
@@ -4235,6 +4230,7 @@ def create_app():
                        for it in plan['items'] if it['action'] == 'update'][:300]})
         return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
                         'created': len(res['created']), 'updated': len(res['updated']),
+                        'new_banks': res.get('new_banks') or [],
                         'warnings': plan['warnings'][:200]})
 
     @app.route('/api/tracker/task/card', methods=['GET'])

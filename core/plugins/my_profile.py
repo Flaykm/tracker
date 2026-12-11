@@ -1743,6 +1743,8 @@ def register(app, db, hooks):
         dept_name_to_id = {}
         for d in data.get('departments', []):
             dept_name_to_id[d.get('name', '')] = d['id']
+            if d.get('full_name'):
+                dept_name_to_id.setdefault(d['full_name'], d['id'])  # лист может называться полным именем банка
         all_depts = [{'id': d['id'], 'name': d.get('name', '')} for d in data.get('departments', [])]
 
         try:
